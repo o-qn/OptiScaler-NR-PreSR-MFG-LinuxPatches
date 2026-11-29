@@ -63,7 +63,9 @@ int main()
     {
         static_assert(VsyncOverridePolicy::AppliesInMode(false));
         static_assert(!VsyncOverridePolicy::AppliesInMode(true));
-        std::printf("  [PASS] Test 1: the override applies outside External FG mode only.\n");
+        static_assert(!VsyncOverridePolicy::AppliesInMode(true, false));
+        static_assert(VsyncOverridePolicy::AppliesInMode(true, true));
+        std::printf("  [PASS] Test 1: the override skips External FG on Windows and stays available on Linux.\n");
     }
 
     // Test 2
@@ -93,7 +95,8 @@ int main()
         const std::string localPresent = Between(wrapped, "static HRESULT LocalPresent(", "\n}\n");
         assert(Count(localPresent, "ForceVsync.has_value()") == 1);
         assert(localPresent.find("Config::Instance()->ForceVsync.has_value() &&\n        "
-                                 "VsyncOverridePolicy::AppliesInMode(State::Instance().externalFrameGeneration)") !=
+                                 "VsyncOverridePolicy::AppliesInMode(State::Instance().externalFrameGeneration,\n"
+                                 "                                           State::Instance().isRunningOnLinux)") !=
                std::string::npos);
         assert(wrapped.find("ForceVsync.has_value() && !State::Instance().externalFrameGeneration") ==
                std::string::npos);
@@ -102,8 +105,8 @@ int main()
         const std::string fgPresent = Between(fgHooks, "HRESULT FGHooks::FGPresent(", "\n}\n");
         assert(Count(fgPresent, "ForceVsync.has_value()") == 1);
         assert(fgPresent.find("config->ForceVsync.has_value() &&\n        "
-                              "VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration)") !=
-               std::string::npos);
+                              "VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration, "
+                              "state.isRunningOnLinux)") != std::string::npos);
 
         for (const std::string* file : { &wrapped, &fgHooks })
             assert(file->find("#include <misc/VsyncOverridePolicy.h>") != std::string::npos);
@@ -117,9 +120,9 @@ int main()
 
         const std::string section =
             Between(menu, "ScopedCollapsingHeader(\"V-Sync Settings\")", "ScopedCollapsingHeader(\"Mipmap Bias\"");
-        assert(section.find(
-                   "const bool vsyncAvailable = VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration);") !=
-               std::string::npos);
+        assert(section.find("const bool vsyncAvailable =\n                "
+                            "VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration, "
+                            "state.isRunningOnLinux);") != std::string::npos);
 
         // The warning comes before the controls, and only in External mode.
         const size_t warning = section.find("VsyncOverridePolicy::ExternalModeMessage");

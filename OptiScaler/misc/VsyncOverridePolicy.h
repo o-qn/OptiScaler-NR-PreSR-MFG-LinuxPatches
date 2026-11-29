@@ -5,10 +5,14 @@
 
 namespace VsyncOverridePolicy
 {
-// External FG mode (dlssg_sm86 and other game-owned frame generation): the game's DLSS-G presents and paces the
-// generated frames, so OptiScaler leaves their sync interval and tearing flag alone (e5b129ad). The menu says so
-// instead of offering controls that do nothing (ShyVortex/DLSS-Unlocked#75).
-constexpr bool AppliesInMode(bool externalFrameGeneration) { return !externalFrameGeneration; }
+// External FG mode (dlssg_sm86 and other game-owned frame generation): on Windows the game's DLSS-G presents and paces
+// the generated frames (with NVCP V-Sync available), so OptiScaler leaves their sync interval and tearing flag alone
+// (e5b129ad). On Linux/Proton there is no NVCP for DXGI and games that grey out in-game V-Sync under DLSS-G (e.g.
+// Cyberpunk 2077) need DXGI-level SyncInterval control so vkd3d-proton paces presents cleanly.
+constexpr bool AppliesInMode(bool externalFrameGeneration, bool onLinux = false)
+{
+    return !externalFrameGeneration || onLinux;
+}
 
 inline constexpr const char* ExternalModeMessage = "OptiScaler's V-Sync override is not applied in External FG mode:\n"
                                                    "the game's frame generation controls presentation.\n"

@@ -421,7 +421,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     // Fallback when FGPresent is not hooked for V-sync
     if (willPresent && Config::Instance()->ForceVsync.has_value() &&
-        VsyncOverridePolicy::AppliesInMode(State::Instance().externalFrameGeneration))
+        VsyncOverridePolicy::AppliesInMode(State::Instance().externalFrameGeneration,
+                                           State::Instance().isRunningOnLinux))
     {
         LOG_DEBUG("ForceVsync: {}, VsyncInterval: {}, SCAllowTearing: {}, realExclusiveFullscreen: {}",
                   Config::Instance()->ForceVsync.value(), Config::Instance()->VsyncInterval.value_or_default(),
