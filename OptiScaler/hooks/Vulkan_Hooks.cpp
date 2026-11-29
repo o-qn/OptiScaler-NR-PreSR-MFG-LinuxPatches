@@ -22,7 +22,7 @@
 
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
-#include <nvapi/NvApiCuModuleBridge.h>
+#include <nvapi/NvApiCuModulePolicy.h>
 
 #include "Hook_Utils.h"
 
@@ -33,7 +33,6 @@ static VkPhysicalDevice _PD = VK_NULL_HANDLE;
 static HWND _hwnd = nullptr;
 
 static std::mutex _vkPresentMutex;
-static std::atomic<bool> _vkSwapchainIsFifo { false };
 
 PFN_vkCreateDevice o_vkCreateDevice = nullptr;
 PFN_vkCreateInstance o_vkCreateInstance = nullptr;
@@ -337,11 +336,6 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (FpsLimitSync::VulkanPresentDrivesReflex(IdentifyGpu::getPrimaryGpu().usesDxvk, scApi == DX11 || scApi == DX12))
         ReflexHooks::update(false, true);
 
-    // Software Flip Metering for Linux External FG (vkQueuePresentKHR sees all real + generated frames).
-    // Note: vkd3d-proton uses VK_EXT_swapchain_maintenance1 to switch present modes dynamically per-frame,
-    // so honour the user's explicit Software Flip Pacer toggle rather than gating on initial create presentMode.
-    NvApiCuModuleBridge::PacePresentIfNeeded(0u);
-
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     auto result = o_QueuePresentKHR(queue, &localPresentInfo);
@@ -363,14 +357,61 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
     VkSwapchainCreateInfoKHR nrCreateInfo = *pCreateInfo;
     const bool prepareNr = Config::Instance()->DlssNrEnabled.value_or_default();
+    const bool linuxMfgSwapchainTune = State::Instance().isRunningOnLinux && State::Instance().externalFrameGeneration;
+    bool modifiedCreateInfo = false;
+
+    VkSurfaceCapabilitiesKHR capabilities {};
+    bool haveCapabilities = false;
+    if ((prepareNr || linuxMfgSwapchainTune) && _PD != VK_NULL_HANDLE &&
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_PD, pCreateInfo->surface, &capabilities) == VK_SUCCESS)
+    {
+        haveCapabilities = true;
+    }
+
     if (prepareNr)
     {
-        VkSurfaceCapabilitiesKHR capabilities {};
-        if (_PD && vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_PD, pCreateInfo->surface, &capabilities) == VK_SUCCESS)
+        if (haveCapabilities)
             nrCreateInfo.imageUsage |=
                 capabilities.supportedUsageFlags & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-        pCreateInfo = &nrCreateInfo;
+        modifiedCreateInfo = true;
     }
+
+    if (linuxMfgSwapchainTune && haveCapabilities)
+    {
+        char envBuf[32] {};
+        const DWORD envLen = GetEnvironmentVariableA("OPTISCALER_VK_IMAGE_COUNT", envBuf, sizeof(envBuf));
+        const char* envVal = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
+
+        const uint32_t oldMinImages = nrCreateInfo.minImageCount;
+        const uint32_t newMinImages = NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(
+            Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default(), oldMinImages, capabilities.minImageCount,
+            capabilities.maxImageCount, envVal);
+
+        if (newMinImages != oldMinImages)
+        {
+            nrCreateInfo.minImageCount = newMinImages;
+            modifiedCreateInfo = true;
+        }
+
+        if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
+            nrCreateInfo.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+        {
+            nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+            modifiedCreateInfo = true;
+        }
+
+        if (modifiedCreateInfo)
+        {
+            LOG_INFO("hkvkCreateSwapchainKHR: Linux MFG swapchain minImageCount {} -> {} (surface {}-{}), "
+                     "compositeAlpha=0x{:X}, presentMode={}",
+                     oldMinImages, nrCreateInfo.minImageCount, capabilities.minImageCount, capabilities.maxImageCount,
+                     static_cast<uint32_t>(nrCreateInfo.compositeAlpha), static_cast<int>(nrCreateInfo.presentMode));
+        }
+    }
+
+    if (modifiedCreateInfo)
+        pCreateInfo = &nrCreateInfo;
+
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result = VK_SUCCESS;
     {
@@ -381,10 +422,6 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
         !State::Instance().vulkanSkipHooks)
     {
-        _vkSwapchainIsFifo.store(pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_KHR ||
-                                     pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR,
-                                 std::memory_order_relaxed);
-        LOG_INFO("hkvkCreateSwapchainKHR: presentMode={}", static_cast<int>(pCreateInfo->presentMode));
         if (prepareNr)
             DlssNr::FinishedVkSwapchain(device, *pSwapchain, *pCreateInfo);
         State::Instance().screenWidth = static_cast<float>(pCreateInfo->imageExtent.width);

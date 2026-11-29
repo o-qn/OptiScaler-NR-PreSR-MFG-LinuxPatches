@@ -65,10 +65,4 @@ void SetReflexBaseFpsLimit(float fps);
 float GetReflexBaseFpsLimit();
 bool IsReflexSleepHookActive();
 
-// Linux Software Flip Metering (burst de-clumper) for External FG when SyncInterval == 0.
-void SetSoftwareFlipPacerEnabled(bool enabled);
-bool IsSoftwareFlipPacerEnabled();
-void PacePresentIfNeeded(uint32_t syncInterval);
-void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint64_t& outSeenPresents, uint32_t& outLastWaitUs);
-
 } // namespace NvApiCuModuleBridge

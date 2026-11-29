@@ -6723,7 +6723,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         if (state.externalFrameGeneration && state.isRunningOnLinux)
         {
             ImGui::Spacing();
-            ImGui::SeparatorText("Linux Reflex Cap & Flip Pacer");
+            ImGui::SeparatorText("Linux Reflex FPS Cap");
 
             static float s_linuxReflexFps = -1.0f;
             if (s_linuxReflexFps < 0.0f)
@@ -6739,21 +6739,6 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             {
                 s_linuxReflexFps = 0.0f;
                 NvApiCuModuleBridge::SetReflexBaseFpsLimit(0.0f);
-            }
-
-            bool flipPacer = NvApiCuModuleBridge::IsSoftwareFlipPacerEnabled();
-            if (ImGui::Checkbox("Software Flip Pacer (De-Clump)##linux_pacer", &flipPacer))
-            {
-                NvApiCuModuleBridge::SetSoftwareFlipPacerEnabled(flipPacer);
-            }
-            if (flipPacer)
-            {
-                uint64_t pacedFrames = 0;
-                uint64_t seenPresents = 0;
-                uint32_t lastWaitUs = 0;
-                NvApiCuModuleBridge::GetSoftwareFlipPacerStats(pacedFrames, seenPresents, lastWaitUs);
-                ImGui::Text("Paced: %llu / %llu (last %.1f ms)", static_cast<unsigned long long>(pacedFrames),
-                            static_cast<unsigned long long>(seenPresents), static_cast<double>(lastWaitUs) / 1000.0);
             }
 
             const float activeCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();

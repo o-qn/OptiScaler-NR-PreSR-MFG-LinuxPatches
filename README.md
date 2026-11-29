@@ -22,6 +22,12 @@ This fork embeds a self-contained bridge directly inside `NvApiHooks::hkNvAPI_Qu
   - Auto-targets `sm_86` on Ampere (RTX 30) and `sm_75` on Turing (RTX 20), with an optional `DXVK_NVAPI_CUBIN_RETARGET_SM` env override (`0`/`off` to disable, `10..99` to force).
   - Rewrites `.target sm_NN` + entry arch headers in CUDA fatbins and substitutes matching `EM_CUDA` ELF cubin twins from loaded `nvngx_dlssg.dll` / `nvngx_dlss.dll`.
 - **Safe Pass-Through**: Remains completely dormant on Windows, on non-NVIDIA GPUs, or whenever `dxvk-nvapi` already provides native `CuModule` implementations.
+- **Automatic 2X–6X MFG Vulkan Swapchain Headroom** (`OptiScaler/hooks/Vulkan_Hooks.cpp`):
+  - Automatically scales `vkCreateSwapchainKHR`'s `minImageCount` from `vkd3d-proton`'s default `3` up to `4–7` (`maxGeneratedFrames + 2`, clamped to surface `maxImageCount` and `<= 7`) with `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR` on Wayland, preventing swapchain-acquire stalls under 3X–6X MFG and keeping GPU utilization at 99% (overrideable via `OPTISCALER_VK_IMAGE_COUNT=0|3..8`).
+- **Native Linux Reflex FPS Cap** (`NvAPI_D3D_SetSleepMode` / `VK_NV_low_latency2`):
+  - Exposes a live `0–300 FPS` Reflex limiter in the OptiScaler overlay (and `OPTISCALER_REFLEX_FPS`) for External FG mode on Linux without stalling `vkQueuePresentKHR`.
+- **Streamline Linux RSYNC Log Throttle** (`OptiScaler/hooks/Streamline_Hooks.cpp`):
+  - Suppresses repetitive Linux `RSYNC: setDynamicMFGParams/setReflexTiming failed` error spam after 5 entries so `LogToFile=true` never causes synchronous disk-flush stalls.
 - **Proton Compatibility**:
   - **Wineland / CachyOS Proton / GE-Proton**: Plug-and-play (they already ship `nvcuda.dll.so`). No `nvapi64.dll` patching required.
   - **Stock Valve Proton**: Still requires a `nvcuda.dll` (such as `nvcuda-lite` from [dniminenn/dlssg-open](https://github.com/dniminenn/dlssg-open)) alongside the game `.exe` with `nvcuda=n,b`.

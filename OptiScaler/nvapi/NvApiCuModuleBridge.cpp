@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <immintrin.h>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -121,28 +120,6 @@ bool g_hasLastSleepParams = false;
 std::atomic<float> g_reflexBaseFps { 0.0f };
 std::atomic<bool> g_reflexEnvInitialized { false };
 
-std::atomic<bool> g_flipPacerEnabled { false };
-std::atomic<uint64_t> g_seenPresentsCount { 0 };
-std::atomic<uint64_t> g_pacedFramesCount { 0 };
-std::atomic<uint32_t> g_lastPaceWaitUs { 0 };
-std::mutex g_pacerMutex;
-NvApiCuModulePolicy::SoftwareFlipPacer g_flipPacer;
-
-uint64_t NowMicrosQpc()
-{
-    static const int64_t freq = []()
-    {
-        LARGE_INTEGER f {};
-        QueryPerformanceFrequency(&f);
-        return f.QuadPart > 0 ? f.QuadPart : 10'000'000LL;
-    }();
-    LARGE_INTEGER now {};
-    QueryPerformanceCounter(&now);
-    const uint64_t sec = static_cast<uint64_t>(now.QuadPart / freq);
-    const uint64_t rem = static_cast<uint64_t>(now.QuadPart % freq);
-    return sec * 1'000'000ULL + (rem * 1'000'000ULL) / static_cast<uint64_t>(freq);
-}
-
 void InitReflexEnvOnce()
 {
     if (g_reflexEnvInitialized.exchange(true, std::memory_order_acq_rel))
@@ -161,15 +138,6 @@ void InitReflexEnvOnce()
             LOG_INFO("NvApiCuModuleBridge: Reflex FPS env={} ({} us)", parsed,
                      NvApiCuModulePolicy::ComputeReflexIntervalUs(parsed));
         }
-    }
-
-    char pacerBuf[32] {};
-    const DWORD pacerLen = GetEnvironmentVariableA("OPTISCALER_LINUX_FLIP_PACER", pacerBuf, sizeof(pacerBuf));
-    if (pacerLen > 0 && pacerLen < sizeof(pacerBuf) &&
-        (pacerBuf[0] == '1' || pacerBuf[0] == 't' || pacerBuf[0] == 'T' || pacerBuf[0] == 'y' || pacerBuf[0] == 'Y'))
-    {
-        g_flipPacerEnabled.store(true, std::memory_order_relaxed);
-        LOG_INFO("NvApiCuModuleBridge: OPTISCALER_LINUX_FLIP_PACER enabled");
     }
 }
 
@@ -756,73 +724,6 @@ bool IsReflexSleepHookActive()
 {
     std::scoped_lock lock(g_reflexMutex);
     return o_SetSleepMode != nullptr && g_hasLastSleepParams;
-}
-
-void SetSoftwareFlipPacerEnabled(bool enabled)
-{
-    InitReflexEnvOnce();
-    g_flipPacerEnabled.store(enabled, std::memory_order_relaxed);
-    g_seenPresentsCount.store(0, std::memory_order_relaxed);
-    g_pacedFramesCount.store(0, std::memory_order_relaxed);
-    g_lastPaceWaitUs.store(0, std::memory_order_relaxed);
-    {
-        std::scoped_lock lock(g_pacerMutex);
-        g_flipPacer.Reset();
-    }
-    LOG_INFO("NvApiCuModuleBridge: Software Flip Pacer -> {}", enabled ? "ON" : "OFF");
-}
-
-bool IsSoftwareFlipPacerEnabled()
-{
-    InitReflexEnvOnce();
-    return g_flipPacerEnabled.load(std::memory_order_relaxed);
-}
-
-void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint64_t& outSeenPresents, uint32_t& outLastWaitUs)
-{
-    outPacedFrames = g_pacedFramesCount.load(std::memory_order_relaxed);
-    outSeenPresents = g_seenPresentsCount.load(std::memory_order_relaxed);
-    outLastWaitUs = g_lastPaceWaitUs.load(std::memory_order_relaxed);
-}
-
-void PacePresentIfNeeded(uint32_t syncInterval)
-{
-    if (!State::Instance().externalFrameGeneration || !State::Instance().isRunningOnLinux)
-        return;
-
-    InitReflexEnvOnce();
-    if (!g_flipPacerEnabled.load(std::memory_order_relaxed))
-        return;
-
-    g_seenPresentsCount.fetch_add(1, std::memory_order_relaxed);
-
-    const uint32_t reflexIntervalUs =
-        NvApiCuModulePolicy::ComputeReflexIntervalUs(g_reflexBaseFps.load(std::memory_order_relaxed));
-
-    std::scoped_lock lock(g_pacerMutex);
-    const uint64_t nowUs = NowMicrosQpc();
-    const uint64_t waitUs = g_flipPacer.ComputeWaitUs(nowUs, syncInterval, reflexIntervalUs);
-    if (waitUs == 0)
-    {
-        g_flipPacer.OnPresented(nowUs);
-        return;
-    }
-
-    const uint64_t targetUs = nowUs + waitUs;
-    uint64_t curUs = nowUs;
-    while (curUs < targetUs)
-    {
-        const uint64_t remUs = targetUs - curUs;
-        if (remUs > 2'000)
-            Sleep(1);
-        else
-            _mm_pause();
-        curUs = NowMicrosQpc();
-    }
-
-    g_flipPacer.OnPresented(curUs);
-    g_pacedFramesCount.fetch_add(1, std::memory_order_relaxed);
-    g_lastPaceWaitUs.store(static_cast<uint32_t>(curUs - nowUs), std::memory_order_relaxed);
 }
 
 } // namespace NvApiCuModuleBridge
