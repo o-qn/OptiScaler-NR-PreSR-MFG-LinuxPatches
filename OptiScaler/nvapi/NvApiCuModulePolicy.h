@@ -100,7 +100,7 @@ inline uint32_t ComputeReflexIntervalUs(float baseFps)
     return static_cast<uint32_t>(std::llround(1'000'000.0 / clampedFps));
 }
 
-// Parses OPTISCALER_REFLEX_BASE_FPS env override (0 = uncapped, clamped to 10..500).
+// Parses OPTISCALER_REFLEX_BASE_FPS / OPTISCALER_REFLEX_FPS env override (0 = uncapped, clamped to 10..500).
 inline float ParseEnvReflexBaseFps(const char* envOverride)
 {
     if (envOverride == nullptr || envOverride[0] == '\0')
@@ -113,6 +113,112 @@ inline float ParseEnvReflexBaseFps(const char* envOverride)
 
     return static_cast<float>(std::clamp(val, 10.0, 500.0));
 }
+
+// Software Flip Metering / Burst De-Clumper for Linux External FG (SyncInterval == 0).
+// Spaces out back-to-back generated frames inside a burst while keeping ~6% slack under the
+// Reflex cap (or ~12% slack under the rolling median burst period when uncapped) so it never
+// stalls the next real frame or causes the MangoHud present-queue FPS collapse.
+class SoftwareFlipPacer
+{
+  public:
+    static constexpr uint64_t kMaxWaitUs = 20'000;
+    static constexpr uint64_t kResetGapUs = 250'000;
+    static constexpr uint64_t kBurstGapThresholdUs = 2'500;
+    static constexpr size_t kHistorySize = 9;
+
+    void Reset()
+    {
+        m_lastPresentUs = 0;
+        m_lastBurstStartUs = 0;
+        m_burstCount = 0;
+        m_lastBurstSize = 0;
+        m_periodCount = 0;
+        m_periodIdx = 0;
+    }
+
+    // Returns how many microseconds to wait before presenting at nowUs.
+    // Caller must then call OnPresented(actualPresentUs) after waiting.
+    uint64_t ComputeWaitUs(uint64_t nowUs, uint32_t syncInterval, uint32_t reflexIntervalUs)
+    {
+        if (syncInterval > 0 || nowUs == 0)
+        {
+            Reset();
+            return 0;
+        }
+
+        if (m_lastPresentUs == 0 || nowUs < m_lastPresentUs || (nowUs - m_lastPresentUs) > kResetGapUs)
+        {
+            Reset();
+            m_lastBurstStartUs = nowUs;
+            m_burstCount = 1;
+            return 0;
+        }
+
+        const uint64_t sinceLastUs = nowUs - m_lastPresentUs;
+
+        // Track burst periods for uncapped mode.
+        if (sinceLastUs >= kBurstGapThresholdUs)
+        {
+            if (m_lastBurstStartUs != 0 && nowUs > m_lastBurstStartUs)
+            {
+                const uint64_t periodUs = nowUs - m_lastBurstStartUs;
+                if (periodUs >= 4'000 && periodUs <= kResetGapUs)
+                {
+                    m_periods[m_periodIdx] = periodUs;
+                    m_periodIdx = (m_periodIdx + 1) % kHistorySize;
+                    if (m_periodCount < kHistorySize)
+                        ++m_periodCount;
+                }
+            }
+            if (m_burstCount >= 2)
+                m_lastBurstSize = m_burstCount;
+            m_lastBurstStartUs = nowUs;
+            m_burstCount = 1;
+        }
+        else
+        {
+            ++m_burstCount;
+        }
+
+        uint64_t stepUs = 0;
+        if (reflexIntervalUs > 0)
+        {
+            // Keep 6% slack beneath the Reflex cap period so all generated frames finish
+            // before the next real frame needs swapchain acquire (zero FPS/GPU-util collapse).
+            stepUs = (static_cast<uint64_t>(reflexIntervalUs) * 94ULL) / 100ULL;
+        }
+        else if (m_lastBurstSize >= 2 && m_periodCount >= 3)
+        {
+            uint64_t sorted[kHistorySize] {};
+            for (size_t i = 0; i < m_periodCount; ++i)
+                sorted[i] = m_periods[i];
+            std::sort(sorted, sorted + m_periodCount);
+            const uint64_t medianPeriodUs = sorted[m_periodCount / 2];
+            stepUs = (medianPeriodUs * 88ULL) / (100ULL * m_lastBurstSize);
+        }
+
+        if (stepUs < 1'500)
+            return 0;
+        if (stepUs > kMaxWaitUs)
+            stepUs = kMaxWaitUs;
+
+        if (sinceLastUs >= stepUs)
+            return 0;
+
+        return std::min<uint64_t>(stepUs - sinceLastUs, kMaxWaitUs);
+    }
+
+    void OnPresented(uint64_t presentedUs) { m_lastPresentUs = presentedUs; }
+
+  private:
+    uint64_t m_lastPresentUs = 0;
+    uint64_t m_lastBurstStartUs = 0;
+    uint32_t m_burstCount = 0;
+    uint32_t m_lastBurstSize = 0;
+    uint64_t m_periods[kHistorySize] {};
+    size_t m_periodCount = 0;
+    size_t m_periodIdx = 0;
+};
 
 // Resolve target SM for PTX retargeting and ELF twin substitution:
 //   - If DXVK_NVAPI_CUBIN_RETARGET_SM is set: "0" / "off" disables (returns 0); 10..99 overrides.

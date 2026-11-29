@@ -285,6 +285,65 @@ int main()
         std::printf("  [PASS] Case 6: Linux Reflex base-FPS limiter policy\n");
     }
 
+    // 7. Software Flip Pacer (burst de-clumper for SyncInterval == 0)
+    {
+        SoftwareFlipPacer pacer;
+        // SyncInterval > 0 must always return 0 wait (never interfere with native FIFO V-Sync).
+        assert(pacer.ComputeWaitUs(1'000'000, 1, 6250) == 0);
+
+        // Capped 160 FPS (6250 us interval) with 4X MFG bursts every 25,000 us:
+        // Expected step = 6250 * 94 / 100 = 5875 us -> 3 waits * ~5875 us = 17.6 ms < 25 ms (zero overrun).
+        uint64_t t = 1'000'000;
+        for (int cycle = 0; cycle < 10; ++cycle)
+        {
+            const uint64_t cycleStart = 1'000'000 + static_cast<uint64_t>(cycle) * 25'000;
+            // First frame of burst arrives at cycleStart
+            t = std::max(t + 300, cycleStart);
+            const uint64_t w0 = pacer.ComputeWaitUs(t, 0, 6250);
+            assert(w0 == 0); // Must NEVER delay start of next cycle
+            t += w0;
+            pacer.OnPresented(t);
+
+            for (int gen = 1; gen < 4; ++gen)
+            {
+                t += 300; // Streamline submits next generated frame 0.3 ms later
+                const uint64_t w = pacer.ComputeWaitUs(t, 0, 6250);
+                assert(w >= 5400 && w <= 5650); // Spaced cleanly to ~5875 us total interval
+                t += w;
+                pacer.OnPresented(t);
+            }
+            // Total burst must finish well before next cycleStart (+25,000 us)
+            assert(t < cycleStart + 22'000);
+        }
+
+        // Uncapped 4X MFG bursts every 20,000 us (50 base FPS -> 200 output FPS):
+        SoftwareFlipPacer uncapped;
+        uint64_t u = 2'000'000;
+        uint64_t lastGenWait = 0;
+        for (int cycle = 0; cycle < 10; ++cycle)
+        {
+            const uint64_t cycleStart = 2'000'000 + static_cast<uint64_t>(cycle) * 20'000;
+            u = std::max(u + 300, cycleStart);
+            const uint64_t w0 = uncapped.ComputeWaitUs(u, 0, 0);
+            assert(w0 == 0);
+            u += w0;
+            uncapped.OnPresented(u);
+
+            for (int gen = 1; gen < 4; ++gen)
+            {
+                u += 300;
+                const uint64_t w = uncapped.ComputeWaitUs(u, 0, 0);
+                lastGenWait = w;
+                u += w;
+                uncapped.OnPresented(u);
+            }
+            assert(u < cycleStart + 18'000);
+        }
+        // After warm-up, uncapped 4X at 20 ms period paces at ~0.88 * 20000 / 4 = 4400 us (~4100 us wait).
+        assert(lastGenWait >= 3800 && lastGenWait <= 4400);
+        std::printf("  [PASS] Case 7: Software Flip Pacer (capped & uncapped 4X burst de-clumping)\n");
+    }
+
     std::printf("=== All NVAPI Linux CuModule Bridge Unit Tests PASSED! ===\n");
     return 0;
 }

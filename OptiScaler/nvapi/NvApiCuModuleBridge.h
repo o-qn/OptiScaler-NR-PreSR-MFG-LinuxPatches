@@ -59,10 +59,15 @@ struct CreateCubinShaderParamsV2
 // or nullptr if the caller should proceed with normal NVAPI dispatch.
 void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface origQueryInterface);
 
-// Linux External FG native Reflex base-FPS limiter (via NvAPI_D3D_SetSleepMode minimumIntervalUs).
+// Linux External FG native Reflex FPS limiter (via NvAPI_D3D_SetSleepMode minimumIntervalUs).
 // 0 disables the cap and restores the game's requested minimumIntervalUs.
-void SetReflexBaseFpsLimit(float baseFps);
+void SetReflexBaseFpsLimit(float fps);
 float GetReflexBaseFpsLimit();
 bool IsReflexSleepHookActive();
+
+// Linux Software Flip Metering (burst de-clumper) for External FG when SyncInterval == 0.
+void SetSoftwareFlipPacerEnabled(bool enabled);
+bool IsSoftwareFlipPacerEnabled();
+void PacePresentIfNeeded(uint32_t syncInterval);
 
 } // namespace NvApiCuModuleBridge
