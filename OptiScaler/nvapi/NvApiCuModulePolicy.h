@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +25,8 @@ inline constexpr uint32_t kIdCreateCubinComputeShaderWithName = 0x1DC7261Fu;
 inline constexpr uint32_t kIdCreateCubinComputeShaderEx = 0x3151211Bu;
 inline constexpr uint32_t kIdCreateCubinComputeShaderExV2 = 0x299F5FDCu;
 inline constexpr uint32_t kIdDestroyCubinComputeShader = 0x7FB785BAu;
+
+inline constexpr uint32_t kIdSetSleepMode = 0xAC1CA9E0u;
 
 inline constexpr uint32_t kArchTuring = 0x00000160u;
 inline constexpr uint32_t kArchAmpere = 0x00000170u;
@@ -75,6 +78,40 @@ inline bool ShouldWrapCubinShaders(bool onLinux, bool usesVkd3dProton, bool isNv
     if (!isNvidia || realDriverFunc == nullptr || targetSm < 10 || targetSm > 99)
         return false;
     return onLinux || usesVkd3dProton;
+}
+
+// Pass-through NvAPI_D3D_SetSleepMode wrapper for Linux External FG mode: lets users apply a native
+// VK_NV_low_latency2 Reflex base-FPS cap (minimumIntervalUs) without touching Sleep/Markers or Present.
+inline bool ShouldWrapSetSleepMode(bool onLinux, bool usesVkd3dProton, bool isNvidia, bool externalFg,
+                                   const void* realDriverFunc)
+{
+    if (!isNvidia || !externalFg || realDriverFunc == nullptr)
+        return false;
+    return onLinux || usesVkd3dProton;
+}
+
+// Converts a target base FPS to Reflex minimumIntervalUs (0 = uncapped).
+inline uint32_t ComputeReflexIntervalUs(float baseFps)
+{
+    if (!(baseFps > 0.0f) || !std::isfinite(baseFps))
+        return 0;
+
+    const double clampedFps = std::clamp(static_cast<double>(baseFps), 10.0, 500.0);
+    return static_cast<uint32_t>(std::llround(1'000'000.0 / clampedFps));
+}
+
+// Parses OPTISCALER_REFLEX_BASE_FPS env override (0 = uncapped, clamped to 10..500).
+inline float ParseEnvReflexBaseFps(const char* envOverride)
+{
+    if (envOverride == nullptr || envOverride[0] == '\0')
+        return 0.0f;
+
+    char* endPtr = nullptr;
+    const double val = std::strtod(envOverride, &endPtr);
+    if (endPtr == envOverride || !(val > 0.0) || !std::isfinite(val))
+        return 0.0f;
+
+    return static_cast<float>(std::clamp(val, 10.0, 500.0));
 }
 
 // Resolve target SM for PTX retargeting and ELF twin substitution:

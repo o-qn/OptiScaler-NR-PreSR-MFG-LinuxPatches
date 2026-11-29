@@ -55,6 +55,7 @@
 #include <misc/IdentifyGpu.h>
 #include <misc/FrameLimitPolicy.h>
 #include <misc/VsyncOverridePolicy.h>
+#include <nvapi/NvApiCuModuleBridge.h>
 #include <hooks/Xell_Hooks.h>
 #include <hooks/GameXeFG_Hooks.h>
 #include <low_latency/input/input_common.h>
@@ -6717,6 +6718,40 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             }
 
             ImGui::EndDisabled();
+        }
+
+        if (state.externalFrameGeneration && state.isRunningOnLinux)
+        {
+            ImGui::Spacing();
+            ImGui::SeparatorText("Linux Reflex Base FPS Cap");
+
+            static float s_linuxReflexBaseFps = -1.0f;
+            if (s_linuxReflexBaseFps < 0.0f)
+                s_linuxReflexBaseFps = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
+
+            ImGui::SliderFloat("Base FPS##linux_reflex", &s_linuxReflexBaseFps, 0.0f, 120.0f, "%.0f");
+            if (ImGui::Button("Apply##linux_reflex"))
+            {
+                NvApiCuModuleBridge::SetReflexBaseFpsLimit(s_linuxReflexBaseFps);
+            }
+            ImGui::SameLine(0.0f, 16.0f);
+            if (ImGui::Button("Off##linux_reflex"))
+            {
+                s_linuxReflexBaseFps = 0.0f;
+                NvApiCuModuleBridge::SetReflexBaseFpsLimit(0.0f);
+            }
+
+            const float activeCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
+            if (activeCap > 0.0f)
+            {
+                const uint32_t us = NvApiCuModulePolicy::ComputeReflexIntervalUs(activeCap);
+                ImGui::Text("Reflex cap: %.0f base FPS (%u us)%s", activeCap, us,
+                            NvApiCuModuleBridge::IsReflexSleepHookActive() ? "" : " [pending]");
+            }
+            else
+            {
+                ImGui::Text("Reflex cap: Off (0 = uncapped)");
+            }
         }
     }
 }

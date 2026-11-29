@@ -105,11 +105,69 @@ using PFN_CreateCubinEx = NvAPI_Status(__stdcall*)(ID3D12Device*, const void*, N
                                                    const char*, NVDX_ObjectHandle*);
 using PFN_CreateCubinExV2 = NvAPI_Status(__stdcall*)(CreateCubinShaderParamsV2*);
 using PFN_DestroyCubin = NvAPI_Status(__stdcall*)(ID3D12Device*, NVDX_ObjectHandle);
+using PFN_SetSleepMode = NvAPI_Status(__stdcall*)(IUnknown*, NV_SET_SLEEP_MODE_PARAMS*);
 
 PFN_CreateCubinWithName o_CreateCubinWithName = nullptr;
 PFN_CreateCubinEx o_CreateCubinEx = nullptr;
 PFN_CreateCubinExV2 o_CreateCubinExV2 = nullptr;
 PFN_DestroyCubin o_DestroyCubin = nullptr;
+PFN_SetSleepMode o_SetSleepMode = nullptr;
+
+std::mutex g_reflexMutex;
+IUnknown* g_lastSleepDev = nullptr;
+NV_SET_SLEEP_MODE_PARAMS g_lastSleepParams {};
+bool g_hasLastSleepParams = false;
+std::atomic<float> g_reflexBaseFps { 0.0f };
+std::atomic<bool> g_reflexEnvInitialized { false };
+
+void InitReflexEnvOnce()
+{
+    if (g_reflexEnvInitialized.exchange(true, std::memory_order_acq_rel))
+        return;
+
+    char envBuf[64] {};
+    const DWORD envLen = GetEnvironmentVariableA("OPTISCALER_REFLEX_BASE_FPS", envBuf, sizeof(envBuf));
+    if (envLen > 0 && envLen < sizeof(envBuf))
+    {
+        const float parsed = NvApiCuModulePolicy::ParseEnvReflexBaseFps(envBuf);
+        if (parsed > 0.0f)
+        {
+            g_reflexBaseFps.store(parsed, std::memory_order_relaxed);
+            LOG_INFO("NvApiCuModuleBridge: OPTISCALER_REFLEX_BASE_FPS={} ({} us)", parsed,
+                     NvApiCuModulePolicy::ComputeReflexIntervalUs(parsed));
+        }
+    }
+}
+
+NvAPI_Status __stdcall hkNvAPI_D3D_SetSleepMode(IUnknown* pDev, NV_SET_SLEEP_MODE_PARAMS* pSetSleepModeParams)
+{
+    if (!o_SetSleepMode)
+        return NVAPI_NO_IMPLEMENTATION;
+    if (!pSetSleepModeParams)
+        return o_SetSleepMode(pDev, pSetSleepModeParams);
+
+    InitReflexEnvOnce();
+
+    NV_SET_SLEEP_MODE_PARAMS local {};
+    std::memcpy(&local, pSetSleepModeParams, sizeof(NV_SET_SLEEP_MODE_PARAMS));
+
+    {
+        std::scoped_lock lock(g_reflexMutex);
+        g_lastSleepDev = pDev;
+        g_lastSleepParams = local;
+        g_hasLastSleepParams = true;
+    }
+
+    const uint32_t intervalUs =
+        NvApiCuModulePolicy::ComputeReflexIntervalUs(g_reflexBaseFps.load(std::memory_order_relaxed));
+    if (intervalUs != 0)
+    {
+        local.minimumIntervalUs = intervalUs;
+        local.bLowLatencyMode = 1;
+    }
+
+    return o_SetSleepMode(pDev, &local);
+}
 
 std::mutex g_retargetMutex;
 std::unordered_map<NVDX_ObjectHandle, std::vector<uint8_t>> g_retargetedCubins;
@@ -597,7 +655,73 @@ void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface ori
         }
     }
 
+    if (InterfaceId == NvApiCuModulePolicy::kIdSetSleepMode)
+    {
+        void* realFunc = origQueryInterface ? origQueryInterface(InterfaceId) : nullptr;
+        const bool externalFg = State::Instance().externalFrameGeneration;
+        if (!NvApiCuModulePolicy::ShouldWrapSetSleepMode(onLinux, usesVkd3d, isNvidia, externalFg, realFunc))
+            return realFunc;
+
+        InitReflexEnvOnce();
+        o_SetSleepMode = reinterpret_cast<PFN_SetSleepMode>(realFunc);
+        static std::atomic<bool> loggedReflex { false };
+        if (!loggedReflex.exchange(true))
+            LOG_INFO("NvApiCuModuleBridge: wrapping NvAPI_D3D_SetSleepMode for Linux Reflex base-FPS limiting");
+        return reinterpret_cast<void*>(&hkNvAPI_D3D_SetSleepMode);
+    }
+
     return nullptr;
+}
+
+void SetReflexBaseFpsLimit(float baseFps)
+{
+    InitReflexEnvOnce();
+    const float clamped = (baseFps > 0.0f && std::isfinite(baseFps)) ? std::clamp(baseFps, 10.0f, 500.0f) : 0.0f;
+    g_reflexBaseFps.store(clamped, std::memory_order_relaxed);
+    const uint32_t intervalUs = NvApiCuModulePolicy::ComputeReflexIntervalUs(clamped);
+
+    PFN_SetSleepMode fn = nullptr;
+    IUnknown* dev = nullptr;
+    NV_SET_SLEEP_MODE_PARAMS local {};
+    bool canPush = false;
+    {
+        std::scoped_lock lock(g_reflexMutex);
+        if (o_SetSleepMode && g_lastSleepDev && g_hasLastSleepParams)
+        {
+            fn = o_SetSleepMode;
+            dev = g_lastSleepDev;
+            local = g_lastSleepParams;
+            canPush = true;
+        }
+    }
+
+    if (canPush)
+    {
+        if (intervalUs != 0)
+        {
+            local.minimumIntervalUs = intervalUs;
+            local.bLowLatencyMode = 1;
+        }
+        const auto status = fn(dev, &local);
+        LOG_INFO("NvApiCuModuleBridge: Reflex base-FPS cap -> {:.1f} FPS ({} us), status={}", clamped, intervalUs,
+                 static_cast<int>(status));
+    }
+    else
+    {
+        LOG_INFO("NvApiCuModuleBridge: queued Reflex base-FPS cap -> {:.1f} FPS ({} us)", clamped, intervalUs);
+    }
+}
+
+float GetReflexBaseFpsLimit()
+{
+    InitReflexEnvOnce();
+    return g_reflexBaseFps.load(std::memory_order_relaxed);
+}
+
+bool IsReflexSleepHookActive()
+{
+    std::scoped_lock lock(g_reflexMutex);
+    return o_SetSleepMode != nullptr && g_hasLastSleepParams;
 }
 
 } // namespace NvApiCuModuleBridge

@@ -262,6 +262,29 @@ int main()
         std::printf("  [PASS] Case 5: NVAPI CuModule & Cubin interface ID tables\n");
     }
 
+    // 6. Linux Reflex base-FPS limiter policy (NvAPI_D3D_SetSleepMode)
+    {
+        int dummy = 0;
+        assert(kIdSetSleepMode == 0xAC1CA9E0u);
+        assert(ShouldWrapSetSleepMode(true, true, true, true, &dummy));
+        assert(!ShouldWrapSetSleepMode(false, false, true, true, &dummy)); // Windows: off
+        assert(!ShouldWrapSetSleepMode(true, true, true, false, &dummy));  // Non-External FG: off
+        assert(!ShouldWrapSetSleepMode(true, true, false, true, &dummy));  // Non-NVIDIA: off
+        assert(!ShouldWrapSetSleepMode(true, true, true, true, nullptr));  // No driver fn: off
+
+        assert(ComputeReflexIntervalUs(0.0f) == 0);
+        assert(ComputeReflexIntervalUs(-10.0f) == 0);
+        assert(ComputeReflexIntervalUs(40.0f) == 25000);
+        assert(ComputeReflexIntervalUs(50.0f) == 20000);
+        assert(ComputeReflexIntervalUs(60.0f) == 16667);
+
+        assert(ParseEnvReflexBaseFps(nullptr) == 0.0f);
+        assert(ParseEnvReflexBaseFps("0") == 0.0f);
+        assert(ParseEnvReflexBaseFps("45") == 45.0f);
+        assert(ParseEnvReflexBaseFps("5") == 10.0f);
+        std::printf("  [PASS] Case 6: Linux Reflex base-FPS limiter policy\n");
+    }
+
     std::printf("=== All NVAPI Linux CuModule Bridge Unit Tests PASSED! ===\n");
     return 0;
 }
