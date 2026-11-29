@@ -25,6 +25,8 @@
 #include <nvapi/NvApiCuModuleBridge.h>
 #include <nvapi/NvApiCuModulePolicy.h>
 
+#include <unordered_map>
+
 #include "Hook_Utils.h"
 
 // for menu rendering
@@ -34,6 +36,8 @@ static VkPhysicalDevice _PD = VK_NULL_HANDLE;
 static HWND _hwnd = nullptr;
 
 static std::mutex _vkPresentMutex;
+static std::mutex _vkDeviceMapMutex;
+static std::unordered_map<VkDevice, VkPhysicalDevice> _devicePhysicalDevices;
 
 PFN_vkCreateDevice o_vkCreateDevice = nullptr;
 PFN_vkCreateInstance o_vkCreateInstance = nullptr;
@@ -241,6 +245,12 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     auto result = o_vkCreateDevice(physicalDevice, &localCreteInfo, pAllocator, pDevice);
 
+    if (result == VK_SUCCESS && pDevice != nullptr && *pDevice != VK_NULL_HANDLE && physicalDevice != VK_NULL_HANDLE)
+    {
+        std::scoped_lock lock(_vkDeviceMapMutex);
+        _devicePhysicalDevices[*pDevice] = physicalDevice;
+    }
+
     if (Config::Instance()->DlssNrEnabled.value_or_default())
         LOG_INFO("DLSS-NR Vulkan: vkCreateDevice returned {} with {} extensions requested", (int) result,
                  localCreteInfo.enabledExtensionCount);
@@ -362,12 +372,20 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     bool modifiedCreateInfo = false;
     bool boostActive = false;
 
+    VkPhysicalDevice swapchainPd = _PD;
+    {
+        std::scoped_lock lock(_vkDeviceMapMutex);
+        if (auto it = _devicePhysicalDevices.find(device); it != _devicePhysicalDevices.end())
+            swapchainPd = it->second;
+    }
+
     VkSurfaceCapabilitiesKHR capabilities {};
     bool haveCapabilities = false;
-    if ((prepareNr || linuxMfgSwapchainTune) && _PD != VK_NULL_HANDLE &&
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_PD, pCreateInfo->surface, &capabilities) == VK_SUCCESS)
+    VkResult capResult = VK_ERROR_UNKNOWN;
+    if ((prepareNr || linuxMfgSwapchainTune) && swapchainPd != VK_NULL_HANDLE)
     {
-        haveCapabilities = true;
+        capResult = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(swapchainPd, pCreateInfo->surface, &capabilities);
+        haveCapabilities = (capResult == VK_SUCCESS);
     }
 
     if (prepareNr)
@@ -378,7 +396,13 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         modifiedCreateInfo = true;
     }
 
-    if (linuxMfgSwapchainTune && haveCapabilities)
+    if (linuxMfgSwapchainTune && !haveCapabilities)
+    {
+        LOG_WARN("hkvkCreateSwapchainKHR: Linux MFG swapchain capabilities unavailable (pd=0x{:X}, res={}, "
+                 "minImageCount={})",
+                 reinterpret_cast<uintptr_t>(swapchainPd), static_cast<int>(capResult), nrCreateInfo.minImageCount);
+    }
+    else if (linuxMfgSwapchainTune && haveCapabilities)
     {
         char envBuf[32] {};
         const DWORD envLen = GetEnvironmentVariableA("OPTISCALER_VK_IMAGE_COUNT", envBuf, sizeof(envBuf));
@@ -396,19 +420,17 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         const bool wantBoost = !envDisabled && (boostEnabled || envVal != nullptr);
         const uint32_t oldMinImages = nrCreateInfo.minImageCount;
-        bool didModifySwapchain = false;
+        const int maxFramesCfg = Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default();
         if (wantBoost)
         {
             boostActive = true;
             const uint32_t newMinImages = NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(
-                Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default(), oldMinImages,
-                capabilities.minImageCount, capabilities.maxImageCount, envVal);
+                maxFramesCfg, oldMinImages, capabilities.minImageCount, capabilities.maxImageCount, envVal);
 
             if (newMinImages != oldMinImages)
             {
                 nrCreateInfo.minImageCount = newMinImages;
                 modifiedCreateInfo = true;
-                didModifySwapchain = true;
             }
 
             if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
@@ -416,17 +438,14 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
             {
                 nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
                 modifiedCreateInfo = true;
-                didModifySwapchain = true;
             }
         }
 
-        if (didModifySwapchain)
-        {
-            LOG_INFO("hkvkCreateSwapchainKHR: Linux MFG swapchain minImageCount {} -> {} (surface {}-{}), "
-                     "compositeAlpha=0x{:X}, presentMode={}",
-                     oldMinImages, nrCreateInfo.minImageCount, capabilities.minImageCount, capabilities.maxImageCount,
-                     static_cast<uint32_t>(nrCreateInfo.compositeAlpha), static_cast<int>(nrCreateInfo.presentMode));
-        }
+        LOG_INFO("hkvkCreateSwapchainKHR: Linux MFG swapchain boost={} minImageCount {} -> {} "
+                 "(surface {}-{}, maxFrames={}), compositeAlpha=0x{:X}, presentMode={}",
+                 wantBoost, oldMinImages, nrCreateInfo.minImageCount, capabilities.minImageCount,
+                 capabilities.maxImageCount, maxFramesCfg, static_cast<uint32_t>(nrCreateInfo.compositeAlpha),
+                 static_cast<int>(nrCreateInfo.presentMode));
     }
 
     if (modifiedCreateInfo)
@@ -440,7 +459,16 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     }
 
     if (result == VK_SUCCESS && linuxMfgSwapchainTune && pCreateInfo != nullptr)
-        NvApiCuModuleBridge::NoteLinuxSwapchainImages(pCreateInfo->minImageCount, boostActive);
+    {
+        uint32_t actualImages = pCreateInfo->minImageCount;
+        if (device != VK_NULL_HANDLE && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE)
+        {
+            uint32_t queriedCount = 0;
+            if (vkGetSwapchainImagesKHR(device, *pSwapchain, &queriedCount, nullptr) == VK_SUCCESS && queriedCount > 0)
+                actualImages = queriedCount;
+        }
+        NvApiCuModuleBridge::NoteLinuxSwapchainImages(actualImages, boostActive);
+    }
 
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
         !State::Instance().vulkanSkipHooks)
