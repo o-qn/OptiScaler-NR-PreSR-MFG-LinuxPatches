@@ -1262,7 +1262,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     }
 
     if (willPresent && config->ForceVsync.has_value() &&
-        VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration, state.isRunningOnLinux))
+        VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration))
     {
         LOG_DEBUG("ForceVsync: {}, VsyncInterval: {}, SCAllowTearing: {}, realExclusiveFullscreen: {}",
                   config->ForceVsync.value(), config->VsyncInterval.value_or_default(), state.SCAllowTearing,

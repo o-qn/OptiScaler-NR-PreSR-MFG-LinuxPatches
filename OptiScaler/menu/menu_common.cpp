@@ -8337,8 +8337,7 @@ void MenuCommon::RenderApiAndTextureSettings(RenderMenuContext& ctx)
 
             // External FG mode never applies the override: say so, and keep the controls visible but disabled.
             // Reset stays usable so a saved value can still be cleared (ShyVortex/DLSS-Unlocked#75).
-            const bool vsyncAvailable =
-                VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration, state.isRunningOnLinux);
+            const bool vsyncAvailable = VsyncOverridePolicy::AppliesInMode(state.externalFrameGeneration);
             if (!vsyncAvailable)
             {
                 ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "%s",
