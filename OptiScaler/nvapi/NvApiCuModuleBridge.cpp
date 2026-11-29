@@ -225,10 +225,18 @@ bool RewriteCubinIfNeeded(const void* data, size_t size, std::vector<uint8_t>& o
     return false;
 }
 
+std::atomic<int> g_vkd3dNvidiaCache { -1 };
+
 bool IsVkd3dNvidiaEnvironment()
 {
+    const int cached = g_vkd3dNvidiaCache.load(std::memory_order_relaxed);
+    if (cached >= 0)
+        return cached != 0;
+
     const auto gpu = IdentifyGpu::getPrimaryGpu();
-    return (State::Instance().isRunningOnLinux || gpu.usesVkd3dProton) && gpu.vendorId == VendorId::Nvidia;
+    const bool ok = (State::Instance().isRunningOnLinux || gpu.usesVkd3dProton) && gpu.vendorId == VendorId::Nvidia;
+    g_vkd3dNvidiaCache.store(ok ? 1 : 0, std::memory_order_relaxed);
+    return ok;
 }
 
 Vkd3d::ID3D12DeviceExt* QueryVkd3dDeviceExt(ID3D12Device* pDevice)
@@ -353,29 +361,29 @@ NvAPI_Status __stdcall hkNvAPI_D3D12_LaunchCuKernelChain(ID3D12GraphicsCommandLi
     }
 
     NvAPI_Status status = NVAPI_OK;
-    for (NvU32 i = 0; i < numKernels; ++i)
     {
-        const auto& k = pKernels[i];
-        auto* handle = reinterpret_cast<Vkd3d::D3D12_CUBIN_DATA_HANDLE*>(k.hFunction);
-        if (!handle)
+        std::scoped_lock lock(g_launchMutex);
+        for (NvU32 i = 0; i < numKernels; ++i)
         {
-            status = NVAPI_INVALID_ARGUMENT;
-            break;
-        }
+            const auto& k = pKernels[i];
+            auto* handle = reinterpret_cast<Vkd3d::D3D12_CUBIN_DATA_HANDLE*>(k.hFunction);
+            if (!handle)
+            {
+                status = NVAPI_INVALID_ARGUMENT;
+                break;
+            }
 
-        if (!cmdExt1 && k.dynSharedMemBytes != 0)
-        {
-            status = NVAPI_NO_IMPLEMENTATION;
-            break;
-        }
+            if (!cmdExt1 && k.dynSharedMemBytes != 0)
+            {
+                status = NVAPI_NO_IMPLEMENTATION;
+                break;
+            }
 
-        HRESULT hr = E_FAIL;
-        {
-            std::scoped_lock lock(g_launchMutex);
             handle->blockX = k.blockDim.x;
             handle->blockY = k.blockDim.y;
             handle->blockZ = k.blockDim.z;
 
+            HRESULT hr = E_FAIL;
             if (cmdExt1)
             {
                 hr = cmdExt1->LaunchCubinShaderEx(handle, k.gridDim.x, k.gridDim.y, k.gridDim.z, k.dynSharedMemBytes,
@@ -385,12 +393,12 @@ NvAPI_Status __stdcall hkNvAPI_D3D12_LaunchCuKernelChain(ID3D12GraphicsCommandLi
             {
                 hr = cmdExt->LaunchCubinShader(handle, k.gridDim.x, k.gridDim.y, k.gridDim.z, k.pParams, k.paramSize);
             }
-        }
 
-        if (FAILED(hr))
-        {
-            status = (hr == E_NOTIMPL) ? NVAPI_NO_IMPLEMENTATION : NVAPI_ERROR;
-            break;
+            if (FAILED(hr))
+            {
+                status = (hr == E_NOTIMPL) ? NVAPI_NO_IMPLEMENTATION : NVAPI_ERROR;
+                break;
+            }
         }
     }
 
