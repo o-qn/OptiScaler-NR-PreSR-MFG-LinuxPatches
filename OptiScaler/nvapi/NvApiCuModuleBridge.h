@@ -69,6 +69,6 @@ bool IsReflexSleepHookActive();
 void SetSoftwareFlipPacerEnabled(bool enabled);
 bool IsSoftwareFlipPacerEnabled();
 void PacePresentIfNeeded(uint32_t syncInterval);
-void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint32_t& outLastWaitUs);
+void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint64_t& outSeenPresents, uint32_t& outLastWaitUs);
 
 } // namespace NvApiCuModuleBridge

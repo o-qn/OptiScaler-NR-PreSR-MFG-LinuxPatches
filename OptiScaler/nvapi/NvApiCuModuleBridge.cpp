@@ -122,6 +122,7 @@ std::atomic<float> g_reflexBaseFps { 0.0f };
 std::atomic<bool> g_reflexEnvInitialized { false };
 
 std::atomic<bool> g_flipPacerEnabled { false };
+std::atomic<uint64_t> g_seenPresentsCount { 0 };
 std::atomic<uint64_t> g_pacedFramesCount { 0 };
 std::atomic<uint32_t> g_lastPaceWaitUs { 0 };
 std::mutex g_pacerMutex;
@@ -761,6 +762,7 @@ void SetSoftwareFlipPacerEnabled(bool enabled)
 {
     InitReflexEnvOnce();
     g_flipPacerEnabled.store(enabled, std::memory_order_relaxed);
+    g_seenPresentsCount.store(0, std::memory_order_relaxed);
     g_pacedFramesCount.store(0, std::memory_order_relaxed);
     g_lastPaceWaitUs.store(0, std::memory_order_relaxed);
     {
@@ -776,9 +778,10 @@ bool IsSoftwareFlipPacerEnabled()
     return g_flipPacerEnabled.load(std::memory_order_relaxed);
 }
 
-void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint32_t& outLastWaitUs)
+void GetSoftwareFlipPacerStats(uint64_t& outPacedFrames, uint64_t& outSeenPresents, uint32_t& outLastWaitUs)
 {
     outPacedFrames = g_pacedFramesCount.load(std::memory_order_relaxed);
+    outSeenPresents = g_seenPresentsCount.load(std::memory_order_relaxed);
     outLastWaitUs = g_lastPaceWaitUs.load(std::memory_order_relaxed);
 }
 
@@ -790,6 +793,8 @@ void PacePresentIfNeeded(uint32_t syncInterval)
     InitReflexEnvOnce();
     if (!g_flipPacerEnabled.load(std::memory_order_relaxed))
         return;
+
+    g_seenPresentsCount.fetch_add(1, std::memory_order_relaxed);
 
     const uint32_t reflexIntervalUs =
         NvApiCuModulePolicy::ComputeReflexIntervalUs(g_reflexBaseFps.load(std::memory_order_relaxed));

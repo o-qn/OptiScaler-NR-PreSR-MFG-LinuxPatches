@@ -337,8 +337,10 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (FpsLimitSync::VulkanPresentDrivesReflex(IdentifyGpu::getPrimaryGpu().usesDxvk, scApi == DX11 || scApi == DX12))
         ReflexHooks::update(false, true);
 
-    // Software Flip Metering for Linux External FG (vkQueuePresentKHR sees all real + generated frames)
-    NvApiCuModuleBridge::PacePresentIfNeeded(_vkSwapchainIsFifo.load(std::memory_order_relaxed) ? 1u : 0u);
+    // Software Flip Metering for Linux External FG (vkQueuePresentKHR sees all real + generated frames).
+    // Note: vkd3d-proton uses VK_EXT_swapchain_maintenance1 to switch present modes dynamically per-frame,
+    // so honour the user's explicit Software Flip Pacer toggle rather than gating on initial create presentMode.
+    NvApiCuModuleBridge::PacePresentIfNeeded(0u);
 
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
@@ -382,6 +384,7 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         _vkSwapchainIsFifo.store(pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_KHR ||
                                      pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR,
                                  std::memory_order_relaxed);
+        LOG_INFO("hkvkCreateSwapchainKHR: presentMode={}", static_cast<int>(pCreateInfo->presentMode));
         if (prepareNr)
             DlssNr::FinishedVkSwapchain(device, *pSwapchain, *pCreateInfo);
         State::Instance().screenWidth = static_cast<float>(pCreateInfo->imageExtent.width);
