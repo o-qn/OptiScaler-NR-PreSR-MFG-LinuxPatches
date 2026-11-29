@@ -22,6 +22,7 @@
 
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
+#include <nvapi/NvApiCuModuleBridge.h>
 
 #include "Hook_Utils.h"
 
@@ -32,6 +33,7 @@ static VkPhysicalDevice _PD = VK_NULL_HANDLE;
 static HWND _hwnd = nullptr;
 
 static std::mutex _vkPresentMutex;
+static std::atomic<bool> _vkSwapchainIsFifo { false };
 
 PFN_vkCreateDevice o_vkCreateDevice = nullptr;
 PFN_vkCreateInstance o_vkCreateInstance = nullptr;
@@ -335,6 +337,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (FpsLimitSync::VulkanPresentDrivesReflex(IdentifyGpu::getPrimaryGpu().usesDxvk, scApi == DX11 || scApi == DX12))
         ReflexHooks::update(false, true);
 
+    // Software Flip Metering for Linux External FG (vkQueuePresentKHR sees all real + generated frames)
+    NvApiCuModuleBridge::PacePresentIfNeeded(_vkSwapchainIsFifo.load(std::memory_order_relaxed) ? 1u : 0u);
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     auto result = o_QueuePresentKHR(queue, &localPresentInfo);
@@ -374,6 +379,9 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
         !State::Instance().vulkanSkipHooks)
     {
+        _vkSwapchainIsFifo.store(pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_KHR ||
+                                     pCreateInfo->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR,
+                                 std::memory_order_relaxed);
         if (prepareNr)
             DlssNr::FinishedVkSwapchain(device, *pSwapchain, *pCreateInfo);
         State::Instance().screenWidth = static_cast<float>(pCreateInfo->imageExtent.width);

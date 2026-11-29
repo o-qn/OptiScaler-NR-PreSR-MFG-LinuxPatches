@@ -6746,6 +6746,14 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             {
                 NvApiCuModuleBridge::SetSoftwareFlipPacerEnabled(flipPacer);
             }
+            if (flipPacer)
+            {
+                uint64_t pacedFrames = 0;
+                uint32_t lastWaitUs = 0;
+                NvApiCuModuleBridge::GetSoftwareFlipPacerStats(pacedFrames, lastWaitUs);
+                ImGui::Text("Paced: %llu frames (last %.1f ms)", static_cast<unsigned long long>(pacedFrames),
+                            static_cast<double>(lastWaitUs) / 1000.0);
+            }
 
             const float activeCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
             if (activeCap > 0.0f)

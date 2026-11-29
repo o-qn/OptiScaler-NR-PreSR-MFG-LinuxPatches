@@ -17,7 +17,6 @@
 
 #include <misc/FrameLimit.h>
 #include <misc/VsyncOverridePolicy.h>
-#include <nvapi/NvApiCuModuleBridge.h>
 
 #include <d3d11.h>
 #include <d3d12.h>
@@ -550,9 +549,6 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
 
     LOG_DEBUG("Calling original present");
-
-    if (willPresent)
-        NvApiCuModuleBridge::PacePresentIfNeeded(SyncInterval);
 
     // swapchain present
     if (pPresentParameters == nullptr)
