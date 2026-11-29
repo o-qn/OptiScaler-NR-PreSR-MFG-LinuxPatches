@@ -710,6 +710,8 @@ class Config
     // External FG + RTX 20/30 unlocker: refuse the game's own XeSS-FG context so it cannot take the swapchain from
     // DLSS-G (FG-LSA-EXTERNAL-MFG-NO-FEATURE-CREATE.md). auto = on.
     CustomOptional<bool> FGDLSSGAmpereMfgBlockGameXeFG { true };
+    // Linux External FG: auto-scale Vulkan swapchain minImageCount (4-7 for 2X-6X MFG) and prefer OPAQUE alpha.
+    CustomOptional<bool> FGDLSSGLinuxSwapchainBoost { true };
     CustomOptional<bool> FGDLSSGSmoothMotion {
         false
     }; // NVIDIA Smooth Motion pacing/interpolation via DRS (strictly opt-in, default false)

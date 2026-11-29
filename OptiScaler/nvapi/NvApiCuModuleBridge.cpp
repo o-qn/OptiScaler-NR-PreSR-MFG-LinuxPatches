@@ -119,6 +119,8 @@ NV_SET_SLEEP_MODE_PARAMS g_lastSleepParams {};
 bool g_hasLastSleepParams = false;
 std::atomic<float> g_reflexBaseFps { 0.0f };
 std::atomic<bool> g_reflexEnvInitialized { false };
+std::atomic<uint32_t> g_swapchainImageCount { 0 };
+std::atomic<bool> g_swapchainBoosted { false };
 
 void InitReflexEnvOnce()
 {
@@ -724,6 +726,18 @@ bool IsReflexSleepHookActive()
 {
     std::scoped_lock lock(g_reflexMutex);
     return o_SetSleepMode != nullptr && g_hasLastSleepParams;
+}
+
+void NoteLinuxSwapchainImages(uint32_t imageCount, bool boosted)
+{
+    g_swapchainImageCount.store(imageCount, std::memory_order_relaxed);
+    g_swapchainBoosted.store(boosted, std::memory_order_relaxed);
+}
+
+void GetLinuxSwapchainStatus(uint32_t& outImageCount, bool& outBoosted)
+{
+    outImageCount = g_swapchainImageCount.load(std::memory_order_relaxed);
+    outBoosted = g_swapchainBoosted.load(std::memory_order_relaxed);
 }
 
 } // namespace NvApiCuModuleBridge

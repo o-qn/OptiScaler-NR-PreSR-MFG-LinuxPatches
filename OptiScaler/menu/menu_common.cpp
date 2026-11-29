@@ -6752,6 +6752,25 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             {
                 ImGui::Text("Reflex cap: Off (0 = uncapped)");
             }
+
+            ImGui::Spacing();
+            bool swapchainBoost = config->FGDLSSGLinuxSwapchainBoost.value_or_default();
+            if (ImGui::Checkbox("MFG Swapchain Boost (2X-6X)##linux_sc_boost", &swapchainBoost))
+            {
+                config->FGDLSSGLinuxSwapchainBoost = swapchainBoost;
+            }
+            ShowHelpMarker("Auto-scales Vulkan swapchain images (4-7) and opaque alpha\n"
+                           "for 2X-6X MFG on Linux/Proton. Save INI and restart to apply.");
+
+            uint32_t scImages = 0;
+            bool scBoosted = false;
+            NvApiCuModuleBridge::GetLinuxSwapchainStatus(scImages, scBoosted);
+            if (scImages > 0)
+            {
+                const bool needsRestart = (swapchainBoost != scBoosted);
+                ImGui::Text("Swapchain: %u imgs (%s)%s", scImages, scBoosted ? "boosted" : "stock",
+                            needsRestart ? " - restart" : "");
+            }
         }
     }
 }

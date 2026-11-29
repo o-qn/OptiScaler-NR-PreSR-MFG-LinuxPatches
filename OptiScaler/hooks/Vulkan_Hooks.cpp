@@ -22,6 +22,7 @@
 
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
+#include <nvapi/NvApiCuModuleBridge.h>
 #include <nvapi/NvApiCuModulePolicy.h>
 
 #include "Hook_Utils.h"
@@ -359,6 +360,7 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     const bool prepareNr = Config::Instance()->DlssNrEnabled.value_or_default();
     const bool linuxMfgSwapchainTune = State::Instance().isRunningOnLinux && State::Instance().externalFrameGeneration;
     bool modifiedCreateInfo = false;
+    bool boostActive = false;
 
     VkSurfaceCapabilitiesKHR capabilities {};
     bool haveCapabilities = false;
@@ -381,26 +383,44 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         char envBuf[32] {};
         const DWORD envLen = GetEnvironmentVariableA("OPTISCALER_VK_IMAGE_COUNT", envBuf, sizeof(envBuf));
         const char* envVal = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
+        const bool boostEnabled = Config::Instance()->FGDLSSGLinuxSwapchainBoost.value_or_default();
 
+        bool envDisabled = false;
+        if (envVal != nullptr)
+        {
+            std::string s(envVal);
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            envDisabled = (s == "0" || s == "off" || s == "false" || s == "none");
+        }
+
+        const bool wantBoost = !envDisabled && (boostEnabled || envVal != nullptr);
         const uint32_t oldMinImages = nrCreateInfo.minImageCount;
-        const uint32_t newMinImages = NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(
-            Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default(), oldMinImages, capabilities.minImageCount,
-            capabilities.maxImageCount, envVal);
-
-        if (newMinImages != oldMinImages)
+        bool didModifySwapchain = false;
+        if (wantBoost)
         {
-            nrCreateInfo.minImageCount = newMinImages;
-            modifiedCreateInfo = true;
+            boostActive = true;
+            const uint32_t newMinImages = NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(
+                Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default(), oldMinImages,
+                capabilities.minImageCount, capabilities.maxImageCount, envVal);
+
+            if (newMinImages != oldMinImages)
+            {
+                nrCreateInfo.minImageCount = newMinImages;
+                modifiedCreateInfo = true;
+                didModifySwapchain = true;
+            }
+
+            if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
+                nrCreateInfo.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+            {
+                nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+                modifiedCreateInfo = true;
+                didModifySwapchain = true;
+            }
         }
 
-        if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
-            nrCreateInfo.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-        {
-            nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-            modifiedCreateInfo = true;
-        }
-
-        if (modifiedCreateInfo)
+        if (didModifySwapchain)
         {
             LOG_INFO("hkvkCreateSwapchainKHR: Linux MFG swapchain minImageCount {} -> {} (surface {}-{}), "
                      "compositeAlpha=0x{:X}, presentMode={}",
@@ -418,6 +438,9 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
         result = o_CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
     }
+
+    if (result == VK_SUCCESS && linuxMfgSwapchainTune && pCreateInfo != nullptr)
+        NvApiCuModuleBridge::NoteLinuxSwapchainImages(pCreateInfo->minImageCount, boostActive);
 
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
         !State::Instance().vulkanSkipHooks)
