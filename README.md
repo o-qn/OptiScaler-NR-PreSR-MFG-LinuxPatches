@@ -29,8 +29,36 @@ This fork embeds a self-contained bridge directly inside `NvApiHooks::hkNvAPI_Qu
 - **Streamline Linux RSYNC Log Throttle** (`OptiScaler/hooks/Streamline_Hooks.cpp`):
   - Suppresses repetitive Linux `RSYNC: setDynamicMFGParams/setReflexTiming failed` error spam after 5 entries so `LogToFile=true` never causes synchronous disk-flush stalls.
 - **Proton Compatibility**:
-  - **Wineland / CachyOS Proton / GE-Proton**: Plug-and-play (they already ship `nvcuda.dll.so`). No `nvapi64.dll` patching required.
+  - **Wineland**: Verified plug-and-play (ships `nvcuda.dll.so`; no `nvapi64.dll` patching required).
+  - **CachyOS Proton / GE-Proton**: Also ship `nvcuda.dll.so`, though some builds hit an early startup crash in Cyberpunk 2077 (see caveats below).
   - **Stock Valve Proton**: Still requires a `nvcuda.dll` (such as `nvcuda-lite` from [dniminenn/dlssg-open](https://github.com/dniminenn/dlssg-open)) alongside the game `.exe` with `nvcuda=n,b`.
+
+### 📊 Linux / Proton Results & Known Caveats
+
+Tested on **CachyOS Linux** (Wayland, `1440p @ 200 Hz` VRR), **Ryzen 5 9600X**, **NVIDIA RTX 3080 Ti** (`sm_86`, 12 GB VRAM, driver `620.73.04`), and stock unpatched **Wineland (`wineland-11.0`)**:
+
+| Game | Status | Observed Results |
+| :--- | :---: | :--- |
+| **The Witcher 3: Wild Hunt** (DX12) | ✅ Verified | Plug-and-play 4X MFG with unpatched Proton (3,985+ frames, zero `0xBAD00002` / `vr -3` errors). Native in-game V-Sync (`FIFO`) tracks Wayland VRR smoothly (~45–50 base FPS × 4X ≈ 180–200 Hz). |
+| **Cyberpunk 2077** (DX12) | ✅ Verified | Plug-and-play 2X–6X MFG with zero `0xBAD00002` / `vr -3` errors. **MFG Swapchain Boost** (`minImageCount` 3 → 5–7 + `OPAQUE` alpha) restored **~99% GPU utilization** and noticeably smoother feel. **Linux Reflex FPS Cap** cleanly capped output FG FPS (e.g. 120 / 140 FPS) without GPU utilization drops. RSYNC log throttling cut `OptiScaler.log` from 6.3 MB (~28k disk flushes) to <1 MB. |
+
+#### ⚠️ Where Some Games (Like Cyberpunk 2077) May Run Worse & How to Avoid It
+
+- **Never use present-thread FPS limiters or software pacers (`MangoHud` FPS cap, `volt` frame limiter/pacer):**
+  - Any sleep inside `vkQueuePresentKHR` stalls `vkd3d-proton`'s single present worker and causes GPU utilization to collapse (e.g., 200 FPS uncapped → setting a 160 FPS MangoHud/software cap can drop actual output to ~130 FPS at ~80% GPU util).
+  - **Fix:** Leave external FPS limiters off and use OptiScaler's built-in **Linux Reflex FPS Cap** (`VK_NV_low_latency2`, 0–300 FPS slider in the overlay or `OPTISCALER_REFLEX_FPS`) or run uncapped.
+- **Stock 3-image swapchain starvation under 4X–6X MFG:**
+  - `vkd3d-proton` defaults to `3` swapchain images (`KHR_present_wait`), which starves 4X–6X MFG (4–6 frames/cycle) and causes inconsistent GPU utilization.
+  - **Fix:** Keep **MFG Swapchain Boost (2X-6X)** enabled (default `true`; scales to 4–7 images up front for ~30–60 MB extra VRAM at 1440p with no latency penalty). If a specific game behaves better with stock swapchains, uncheck it in the overlay → **Save INI** → restart (or set `[DLSSG] LinuxMfgSwapchainBoost = false`).
+- **Wayland VRR quirks in `SyncInterval=0` titles (Cyberpunk 2077 vs. Witcher 3):**
+  - Cyberpunk presents with `SyncInterval=0` and uses `VK_EXT_swapchain_maintenance1` to switch dynamically to `MAILBOX`, which keeps Wayland VRR pinned at max refresh (e.g. 200 Hz).
+  - Forcing `FIFO` (such as `MANGOHUD_CONFIG=vsync=3`) on low base-FPS MFG workloads (~30–35 base FPS × 4X) can cause severe VRR oscillation (e.g. 70 Hz ↔ 200 Hz) and lower GPU utilization because bursty render/generated frame intervals don't match steady VBlank pacing. Games with native V-Sync + higher base FPS (like The Witcher 3) track VRR much more cleanly.
+- **Avoid stacking external Vulkan swapchain layers (e.g., `volt`):**
+  - External layers that clamp `image_count` (like `volt` with `image_count = "5"`) override OptiScaler's automatic 2X–6X scaling. Remove `volt <profile> --` from Steam launch options when using OptiScaler's built-in **MFG Swapchain Boost**.
+- **Single-thread CPU saturation in heavy DX12 games:**
+  - Cyberpunk 2077 heavily loads one render/present CPU thread under RT + MFG. Once testing is done, setting `LogToFile = false` in `OptiScaler.ini` avoids any remaining logging overhead.
+- **GE-Proton / CachyOS Proton early crash in Cyberpunk 2077:**
+  - Some GE-Proton / CachyOS Proton builds have hit an `0x80000003` startup breakpoint in `Cyberpunk2077.exe` before DLSS-G feature creation. If you encounter this, use **Wineland** for now.
 
 ---
 
