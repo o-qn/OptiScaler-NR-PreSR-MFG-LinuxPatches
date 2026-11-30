@@ -598,16 +598,24 @@ NvAPI_Status __stdcall hkNvAPI_D3D12_DestroyCubinComputeShader(ID3D12Device* pDe
 
 void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface origQueryInterface)
 {
+    const bool isCuModule = NvApiCuModulePolicy::IsCuModuleInterfaceId(InterfaceId);
+    const bool isCubin = !isCuModule && NvApiCuModulePolicy::IsCubinShaderInterfaceId(InterfaceId);
+    const bool isSetSleepMode = !isCuModule && !isCubin && (InterfaceId == NvApiCuModulePolicy::kIdSetSleepMode);
+    if (!isCuModule && !isCubin && !isSetSleepMode)
+        return nullptr;
+
     const auto gpu = IdentifyGpu::getPrimaryGpu();
     const bool onLinux = State::Instance().isRunningOnLinux;
     const bool usesVkd3d = gpu.usesVkd3dProton;
     const bool isNvidia = (gpu.vendorId == VendorId::Nvidia);
+    if ((!onLinux && !usesVkd3d) || !isNvidia)
+        return nullptr;
 
-    if (NvApiCuModulePolicy::IsCuModuleInterfaceId(InterfaceId))
+    if (isCuModule)
     {
         void* realFunc = origQueryInterface ? origQueryInterface(InterfaceId) : nullptr;
         if (!NvApiCuModulePolicy::ShouldProvideCuModuleBridge(onLinux, usesVkd3d, isNvidia, realFunc))
-            return realFunc;
+            return nullptr;
 
         static std::atomic<bool> loggedBridge { false };
         if (!loggedBridge.exchange(true))
@@ -633,12 +641,12 @@ void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface ori
         }
     }
 
-    if (NvApiCuModulePolicy::IsCubinShaderInterfaceId(InterfaceId))
+    if (isCubin)
     {
         void* realFunc = origQueryInterface ? origQueryInterface(InterfaceId) : nullptr;
         const int targetSm = GetEffectiveTargetSm();
         if (!NvApiCuModulePolicy::ShouldWrapCubinShaders(onLinux, usesVkd3d, isNvidia, targetSm, realFunc))
-            return realFunc;
+            return nullptr;
 
         switch (InterfaceId)
         {
@@ -655,16 +663,19 @@ void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface ori
             o_DestroyCubin = reinterpret_cast<PFN_DestroyCubin>(realFunc);
             return reinterpret_cast<void*>(&hkNvAPI_D3D12_DestroyCubinComputeShader);
         default:
-            return realFunc;
+            return nullptr;
         }
     }
 
-    if (InterfaceId == NvApiCuModulePolicy::kIdSetSleepMode)
+    if (isSetSleepMode)
     {
-        void* realFunc = origQueryInterface ? origQueryInterface(InterfaceId) : nullptr;
         const bool externalFg = State::Instance().externalFrameGeneration;
+        if (!externalFg)
+            return nullptr;
+
+        void* realFunc = origQueryInterface ? origQueryInterface(InterfaceId) : nullptr;
         if (!NvApiCuModulePolicy::ShouldWrapSetSleepMode(onLinux, usesVkd3d, isNvidia, externalFg, realFunc))
-            return realFunc;
+            return nullptr;
 
         InitReflexEnvOnce();
         o_SetSleepMode = reinterpret_cast<PFN_SetSleepMode>(realFunc);
