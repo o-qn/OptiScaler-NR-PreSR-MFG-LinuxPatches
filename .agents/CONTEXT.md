@@ -11,6 +11,7 @@ OptiScaler is a Windows x64 DLL proxy (dxgi.dll / d3d12.dll / version.dll etc.) 
 - Menu: one `"DLSS Multi-Frame Generation (MFG)"` collapsing header (`menu/MfgSectionPolicy.h`) with an "Unlocker" combo and an RTX 40 or RTX 20/30 sub-block. Locked without an NVIDIA GPU, on RTX 50 and on older cards.
 - RTX 40 options: `AdaMfgMaxFrames` (ceiling, only via `MfgUnlock::EffectiveMax`, `AdaMfgCeiling.h`) and `AdaMfgPreset` (DRS answer for `0x10E41DF1` in `hkNvAPI_DRS_GetSetting`, `DlssgPresetPolicy.h`). Both latched per session. No RTX 40 in-game report yet; the preset route is unconfirmed.
 - RTX 20/30 verified unchanged in-game on Windows and Linux. Rule §4 has the invariants; doc `docs/issues/FG/FG-UNIFIED-DLSSG-SECTION-ADA-PARITY.md`.
+- HAGS off on Windows with an unlocker: log + amber menu warning, and the unlocker sub-blocks are hidden. The real state is read through the D3DKMT trampoline, never the spoofed export (`misc/HagsPolicy.h`; rule §4; doc `docs/issues/FG/FG-DLSSG-HAGS-OFF-WARNING.md`, [DLSS Unlocked #76](https://github.com/ShyVortex/DLSS-Unlocked/issues/76)).
 
 ### Existing Ada MFG Unlocker Pattern
 The Ada (RTX 40) MFG unlocker is the reference pattern. It lives in:
@@ -168,8 +169,10 @@ Every implementation plan created for the project must document:
 
 ## Game-Native NR Unlock
 - A game's own NR (NGX feature 18) is unlocked on unsupported GPUs and created through `DlssNr::CompatibilityRuntime` (`DlssNr_GameNr.h`, `DlssNr_GameNrRuntime.cpp`). Confirmed on Linux (Metro 2033 Redux, direct NGX) and on Windows (Where Winds Meet, Streamline `sl.dlss_nr`, RTX 3060). For Streamline, OptiScaler lets the module publish `DLSSNRComputeScalingRatioCallback` into the NGX parameter blocks, because the driver skips that for a disqualified module. Rule §6; docs `docs/issues/NR/NR-GAME-NATIVE-NR-UNLOCK.md`, `NR-STREAMLINE-GAME-NR-SCALING-RATIO.md`.
+- OptiScaler's own NR frees its video memory once it has been off for 3 s while memory is tight (under 1 GiB of headroom, or a recent DLSS-G `eWarnOutOfVRAM`), so DLSS-G can fit again. It is DX12 only and adds no setting (`DlssNr_MemoryRelease.h`). Rule §6; doc `docs/issues/NR/NR-FREE-MEMORY-WHEN-OFF.md`.
 
 ## Linux / Proton Notes
 - On Proton, D3D games present through DXVK / vkd3d-proton, so the Vulkan hooks and `MenuOverlayVk` also run for D3D games, on those layers' own threads. Window resizes reach the window before the Vulkan swapchains are recreated.
 - The Vulkan overlay renders at its stored swapchain image size and only on its own swapchain. `State::vulkanCreatingSC` is per thread. Rule §9 has the details and the `winedbg` method for Windows-side backtraces under Proton.
+- DLSS-G on Linux needs the D3D12 CuModule bridge (`nvapi/NvApiCuModuleBridge`, 0.9.98). dxvk-nvapi lacks the CUDA module calls, and without them creation fails with `0xBAD00002`. The bridge builds them on vkd3d-proton and retargets kernels to sm_75 / sm_86. DLSS SR on Linux now takes that path too. Known-good: GE-Proton10 + `nvml=d`, Wineland 11. Proton-CachyOS 11.0 hangs in `winevulkan`. `[DLSSG] LinuxCuModuleBridge=false` turns the bridge off (0.9.99); failed kernel launches are logged, throttled. Rule §4; doc `docs/issues/FG/FG-LINUX-DLSSG-CUMODULE-BRIDGE.md`.
 - Quick F11 presses can still hang Metro 2033 Redux on Linux, but it reproduces without OptiScaler (Wine 11 `winevulkan`; `docs/issues/FG/FG-LINUX-VK-OVERLAY-RESIZE-FREEZE.md` section 4.2).

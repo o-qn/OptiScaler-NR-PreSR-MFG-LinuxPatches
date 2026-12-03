@@ -712,6 +712,9 @@ class Config
     CustomOptional<bool> FGDLSSGAmpereMfgBlockGameXeFG { true };
     // Linux External FG: auto-scale Vulkan swapchain minImageCount (4-7 for 2X-6X MFG) and prefer OPAQUE alpha.
     CustomOptional<bool> FGDLSSGLinuxSwapchainBoost { true };
+    // Linux / vkd3d-proton D3D12 CuModule bridge for DLSS-G (FG-LINUX-DLSSG-CUMODULE-BRIDGE.md). auto = on; false
+    // turns off both the CuModule functions and the Cubin retarget wrapper. Read when the game queries NVAPI: restart.
+    CustomOptional<bool> FGDLSSGLinuxCuModuleBridge { true };
     CustomOptional<bool> FGDLSSGSmoothMotion {
         false
     }; // NVIDIA Smooth Motion pacing/interpolation via DRS (strictly opt-in, default false)

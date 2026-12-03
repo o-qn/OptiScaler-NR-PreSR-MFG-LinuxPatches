@@ -123,6 +123,35 @@ description: Architecture, frame generation, and safety rules for OptiScaler
      - Menu: one `CollapsingHeader("DLSS Multi-Frame Generation (MFG)")` before the External FG early return (rule §3), driven by `menu/MfgSectionPolicy.h`. Locked without an NVIDIA GPU, on RTX 50 and on older cards (a set switch can still be turned off). The RTX 20/30 sub-block keeps every existing control unchanged. Width mark "FG: DLSS MFG unlocker" (rule §10).
      - Packaging refuses `MfgUnlock`, `AdaMfgUnlock` or `AmpereMfgUnlock` switched on.
      - Documentation: `docs/issues/FG/FG-UNIFIED-DLSSG-SECTION-ADA-PARITY.md`, `docs/RTX40-MFG.md`. Associated tests: `tests/mfg_unlocker_select_unit.cpp`, `tests/mfg_section_policy_unit.cpp`.
+   - **HAGS off with an unlocker: warn and hide its settings (verified in-game on Windows, 0.9.98-pre2; [DLSS Unlocked #76](https://github.com/ShyVortex/DLSS-Unlocked/issues/76))**:
+     - DLSS FG needs Windows hardware-accelerated GPU scheduling. With it off, RE Requiem crashed when DLSS FG was turned on under the RTX 20/30 unlocker, with no hint from OptiScaler.
+     - `SpoofHAGS` only changes what the game reads; it cannot turn HAGS on for the real DLSS-G runtime both unlockers use. Never "fix" this with more spoofing.
+     - `getGpuInfo` reads the real state on Windows only (`ReadRealHagsState`, `dllmain.cpp`): the first NVIDIA adapter's `KMTQAITYPE_WDDM_2_7_CAPS`, through the `o_D3DKMTQueryAdapterInfo` trampoline (the plain export only when the hook is not attached). Never query through the hooked export: the spoof would hide the real value.
+     - Rules in `OptiScaler/misc/HagsPolicy.h`: warn only on Windows, only for Off / NotSupported (Unknown never warns), only with an unlocker owner. The log always has `HAGS (hardware-accelerated GPU scheduling): …`.
+     - Menu: the amber warning in the "DLSS Multi-Frame Generation (MFG)" section (`StatusTextWrapped`, rule §10). While it shows, the RTX 40 and RTX 20/30 sub-blocks are not drawn (`!state.hagsWarning`); the switch and "Unlocker" combo stay and stored settings are kept. Never move per-frame logic into those sub-blocks: hiding them must only skip drawing.
+     - Documentation: `docs/issues/FG/FG-DLSSG-HAGS-OFF-WARNING.md`. Associated test: `tests/hags_warning_unit.cpp`.
+   - **Linux D3D12 CuModule bridge for DLSS-G (verified in-game on Linux: TLOU2 4X by the maintainer, Witcher 3 and Cyberpunk 2X–6X by o-qn, Metro 2033 Redux SR/NR regression check; 0.9.98, [PR #45](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/45), [DLSS Unlocked #63](https://github.com/ShyVortex/DLSS-Unlocked/issues/63))**:
+     - **Why it exists:** dxvk-nvapi has no `NvAPI_D3D12_CreateCuModule` / `CreateCuFunction` / `LaunchCuKernelChain(Ex)` / `DestroyCu*`. Without them DLSS-G falls back to `CreateCubinComputeShaderExV2`, which fails on vkd3d-proton (`0xBAD00002`, mod log `routed:false status -3`, TLOU2 black screen).
+     - **What it does** (`OptiScaler/nvapi/NvApiCuModuleBridge.{h,cpp}`, rules in `NvApiCuModulePolicy.h`, adapted from dlssg-open, MIT):
+       - it provides those functions on top of vkd3d-proton's `ID3D12DeviceExt` / `ID3D12GraphicsCommandListExt(1)`;
+       - it wraps the `CreateCubin*` / `DestroyCubin*` calls;
+       - it retargets PTX fatbins to the GPU's SM and swaps ELF cubins above that SM for matching twins.
+     - **Entry point:** `NvApiHooks::hkNvAPI_QueryInterface` calls `NvApiCuModuleBridge::TryResolveInterface` in both modes. It must return `nullptr` at once for every interface ID outside the CuModule / Cubin tables. Never let it resolve other IDs: the first PR revision returned the real `SetSleepMode` before the Reflex branch and bypassed `ReflexHooks` on every platform (rule §8).
+     - **Activation gates — never widen them:**
+       - The CuModule functions are provided only when the GPU is NVIDIA, OptiScaler runs on Linux or vkd3d-proton, and the real NVAPI returns no function (`ShouldProvideCuModuleBridge`). A driver or future dxvk-nvapi that implements them keeps its own.
+       - The Cubin wrapper runs only when the GPU is NVIDIA, on Linux or vkd3d-proton, with a real function and a target SM (`ShouldWrapCubinShaders`). Target SM: Turing 75, Ampere 86, Ada / Blackwell 0 (off). `DXVK_NVAPI_CUBIN_RETARGET_SM` overrides it (`0` / `off` turns retargeting off; it never turns off the CuModule functions).
+     - **Kill switch `[DLSSG] LinuxCuModuleBridge` (verified in-game on Linux, TLOU2, 0.9.99-pre1, [PR #48](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/48)):**
+       - `auto` / `true` (default) = on. `false` makes `TryResolveInterface` resolve neither the CuModule nor the Cubin IDs, so DLSS-G gets plain dxvk-nvapi and fails with `0xBAD00002`, as on 0.9.97. Logged once.
+       - The check (`NvApiCuModulePolicy::BridgeAllowedByConfig`) sits after the interface-ID test and before both branches: never move it in front of the ID test or let it touch other interfaces. It only turns the bridge off and never widens the gates above. Read at `QueryInterface` time: a change needs a game restart, so there is no menu control.
+     - **Launch-failure logging:** `LaunchCuKernelChain` logs every failure path through `LogLaunchFailure` (kernel index, grid, block, shared memory, Ext / Ext1, `HRESULT`), throttled by `ShouldLogLaunchFailure` (first 5, then 10, 100, 1000, …). The missing `ID3D12GraphicsCommandListExt(1)` and `VK_NVX_binary_import` paths log once. Never log on the success path: it runs for every kernel of every frame.
+     - **Cubins at or below the target SM pass through untouched** (`RewriteCubinIfNeeded` returns before any disk read). This keeps SR / RR / NR cubins as they were.
+     - **Twins are indexed per `HMODULE`** (`g_indexedTwinModules`), and the index is cleared only when the target SM changes. Never cache once per SM: a DLSS SR cubin arriving before `nvngx_dlssg.dll` loads would leave DLSS-G without twins.
+     - **Expected side effect:** on Linux, NGX also takes the CuModule path for DLSS SR, so its PTX is retargeted through the bridge. This was checked in Metro 2033 Redux and is not a regression.
+     - **RSYNC log throttle (`StreamlineHooks::streamlineLogCallback`):** Linux only. After 5 lines, Streamline's per-frame `RSYNC: setDynamicMFGParams failed` / `setReflexTiming failed` errors go only to the game's callback, not OptiScaler's log.
+     - **Licence:** `Licenses/dlssg-open_LICENSE.md` stays in `package_release.ps1` `$licMap`.
+     - **Proton-side hangs are not the bridge:** Proton-CachyOS 11.0-20261015 hangs after DLSS-G recreates the swapchain (`winevulkan` `signaller_worker` timeout, rule §9). The known-good builds are GE-Proton10-34 with `WINEDLLOVERRIDES="nvml=d"` (driver 580) and Wineland / Salkim 11.0-20261127 (driver 620). Do not "fix" this in OptiScaler.
+     - **Not merged:** o-qn's External-mode Reflex cap (it conflicts with rule §8) and the Vulkan swapchain boost. Each needs its own review.
+     - Documentation: `docs/issues/FG/FG-LINUX-DLSSG-CUMODULE-BRIDGE.md`. Associated test: `tests/nvapi_cumodule_bridge_unit.cpp`.
 
 5. **Permanent Workflow Branches & Integration Lifecycle**:
    - **`merge-upstream` (Permanent Branch)**:
@@ -204,6 +233,22 @@ description: Architecture, frame generation, and safety rules for OptiScaler
        - `PublishCallbacks` opens the direct runtime with `CompatibilityRuntime::TryOpen`, retains it until NGX shutdown (the same module `CreateDirect` uses) and calls `CompatibilityRuntime::Populate`. `Populate` calls the module's export under `module->mutex` and `CallerScope`. The export stays optional: never add it to the required-export check.
        - The Windows `FAIL_OutOfDate` refusal above is unchanged: nothing is published without `Unlock`.
        - Documentation: `docs/issues/NR/NR-STREAMLINE-GAME-NR-SCALING-RATIO.md`. Associated test: `tests/nr_streamline_scaling_ratio_unit.cpp`.
+     - **Free NR's Video Memory While NR Stays Off and Memory Is Tight (in game: the release was confirmed by the reporter in MWII on 8 GB, and the keep path by the maintainer in Lost Soul Aside on 16 GB; 0.9.98, [fork #44](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/issues/44))**:
+       - **Why:** turning OptiScaler's own NR off used to skip only its work. The NGX feature-18 model and its textures stayed allocated until the game released DLSS. On an 8 GB card, DLSS-G then stayed over Streamline's budget (`eWarnOutOfVRAM`) even with NR off.
+       - **When memory is freed:** the decision is made only by `DlssNr::MemoryRelease` (`OptiScaler/dlssnr/DlssNr_MemoryRelease.h`). All of these must hold:
+         - NR is off and its owner exists;
+         - NR has been off for at least 3 s (`OffDelayMs`), so a quick hotkey A/B toggle never frees;
+         - memory is tight: under 1 GiB of DXGI budget headroom, or DLSS-G returned `eWarnOutOfVRAM` in the last 10 s;
+         - an unknown budget never frees on its own;
+         - the check runs at most once a second.
+       - **No new setting:** cards with room to spare keep NR's memory, so turning NR back on stays instant there.
+       - **How it frees:** `IFeature_Dx12::ReleaseIdleNeuralRendering` runs in `Evaluate` after the lazy NR creation and before the input hold. It only retires the owner through `RetireNeuralRendering` (kept until its GPU work finishes, `CollectRetiredNrOwners`). Never add a second teardown path.
+       - **What it leaves alone:** the game's own NR (`GameNr`) and the `altSurfaces` cache rules above.
+       - **Video memory reading** (`DlssNr_VideoMemory`): it reads the NR device adapter's local segment through the real DXGI export, with adapter spoofing skipped. The adapter is cached per LUID and never released at shutdown (loader lock).
+       - **Out-of-VRAM signal:** `NoteOutOfVram` is called from both `CommitDlssgDispatchOptions` and `hkslDLSSGSetOptions`.
+       - **Scope:** DX12 only. Vulkan NR is unchanged.
+       - **It cannot make NR and DLSS-G fit together when the game itself fills the card.** MWII streams textures up to its VRAM target and fills the freed space again. Lowering MWII's VRAM allocation from 90% to 85% fixed it for the reporter. Point users to the game's VRAM or texture setting; never turn DLSS-G `eOn` + 0 frames into `eOff` ([DLSS Unlocked #66](https://github.com/ShyVortex/DLSS-Unlocked/issues/66)).
+       - Documentation: `docs/issues/NR/NR-FREE-MEMORY-WHEN-OFF.md`. Associated test: `tests/nr_memory_release_unit.cpp`.
 
 7. **Preservation of NVSmooth30 (RTX 30 Smooth Motion Unlocker) Integration Across Upstream Merges**:
    - Upstream author (`wilsjo2`) does not maintain the NVSmooth30 proxy integration.
