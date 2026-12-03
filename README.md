@@ -28,6 +28,10 @@ This fork embeds a self-contained bridge directly inside `NvApiHooks::hkNvAPI_Qu
   - Exposes a live `0–300 FPS` Reflex limiter in the OptiScaler overlay (and `OPTISCALER_REFLEX_FPS`) for External FG mode on Linux without stalling `vkQueuePresentKHR`.
 - **Streamline Linux RSYNC Log Throttle** (`OptiScaler/hooks/Streamline_Hooks.cpp`):
   - Suppresses repetitive Linux `RSYNC: setDynamicMFGParams/setReflexTiming failed` error spam after 5 entries so `LogToFile=true` never causes synchronous disk-flush stalls.
+- **`dlssg_sm86 v0.4.3` Acceleration Tier Controls** (`OptiScaler/framegen/dlssg/AmpereMfgLoader.{h,cpp}`):
+  - Exposes `DLSS-G Mode` (`Quality` / `Performance`), `DLSS SR Accel Tier` (`Off` / `Precision` / `Performance`), `DLSS SR Preset (SM86)` (`Auto` / `M` / `L`), and `DLSS RR Accel Tier` (`Off` / `Precision` / `Performance`) directly in the overlay and `OptiScaler.ini` (`[DLSSG] AmpereMfg*`, applied after **Save INI** + restart).
+- **Always-Visible DLSS SR & DLSSD RR Preset Overrides** (`OptiScaler/menu/menu_common.cpp`):
+  - Keeps both `DLSS Settings (SR)` (Presets A–M) and `DLSSD Settings (RR)` (Presets A–F) visible on NVIDIA GPUs even in main menus or when the other upscaler is currently active, with live **Apply Changes** reloads when active.
 - **Proton Compatibility**:
   - **Wineland**: Verified plug-and-play (ships `nvcuda.dll.so`; no `nvapi64.dll` patching required).
   - **CachyOS Proton / GE-Proton**: Also ship `nvcuda.dll.so`, though some builds hit an early startup crash in Cyberpunk 2077 (see caveats below).
@@ -91,7 +95,7 @@ graph TD
     end
     
     subgraph FG["Multi-Frame Generation Engines (Up to 6X FG / 5 Generated Frames)"]
-        SM86["RTX 20/30: sdli1995 v0.4.0 Modular Runtime (Preset C FG Lite)"]
+        SM86["RTX 20/30: sdli1995 v0.4.3 Modular Runtime (DLSS-G / SR / RR Tiers)"]
         Ada["RTX 40/50: Transactional Arch Gate Rewriter (MfgUnlock)"]
         XeMFG["Vendor-Agnostic: Intel XeMFG (Dual Source Selection)"]
         Pacing["XeFGPacing Engine: Anti-Clump & Resonant Lock Protection"]
@@ -116,7 +120,7 @@ graph TD
 | **Model Preset Selector & Multi-Pass Inheritance** | ✅ **Yes (In-game UI, up to 10 passes)** | ❌ Limited / Manual INI | ❌ None |
 | **Cutscene Camera-Cut Format Bouncing Stability** | ✅ **Yes (`altSurfaces` Zero-Alloc Cache)** | ❌ Stutter / Crash (#33) | ❌ None |
 | **Self-Healing Pipeline Diagnostics & One-Click Pre-SR** | ✅ **Yes (In-game error reporting & action)** | ❌ Infinite "Waiting" Loop | ❌ None |
-| **RTX 20 / 30 (SM75/SM86) Multi-Frame Generation** | ✅ **Yes (sdli1995 v0.4.0 modular runtime)** | ❌ Removed / Omitted | ❌ None |
+| **RTX 20 / 30 (SM75/SM86) Multi-Frame Generation** | ✅ **Yes (sdli1995 v0.4.3 modular runtime)** | ❌ Removed / Omitted | ❌ None |
 | **UI Recomposition Presets (Auto / A / B / C FG Lite)** | ✅ **Yes (Preset C saves 30–50% GPU time)** | ❌ None | ❌ None |
 | **RTX 40 / 50 (Ada/Blackwell) Transactional MFG Unlock** | ✅ **Yes (Built-in `OPTISCALER_RTX40_MFG`)** | ❌ Excluded / Disabled | ❌ None |
 | **Vendor-Agnostic Intel XeMFG (Up to 6X Multi-Frame Gen)**| ✅ **Yes (5 Transactional Binary Patches)** | ❌ None | ⚠️ 2X Only (Stock XeFG) |
