@@ -5,14 +5,15 @@
 #include <sstream>
 #include <string>
 
-// Regression tests for always-visible DLSS SR & DLSSD RR preset override sections on NVIDIA GPUs.
+// Regression tests for DLSS SR & DLSSD RR preset override sections + SM86 menu organization.
 //
-// Previously, DLSS Settings (SR) and DLSSD Settings (RR) were gated on an active, unfrozen
-// currentFeature of the matching upscaler type, hiding both panels in main menus and hiding SR
-// presets whenever Ray Reconstruction was enabled (and vice versa). Both sections must stay
-// visible whenever DLSS is enabled on an NVIDIA GPU, maintain independent combo state, guard
-// MARK_ALL_BACKENDS_CHANGED() on the matching active feature, and guard Advanced DLSSD RR
-// controls on DLSSDRenderPresetOverride (not RenderPresetOverride).
+// 1. SR and RR maintain independent combo state synced on menu open.
+// 2. Both DLSS Super Resolution (SR) and DLSS Ray Reconstruction (RR) sections always render on
+//    NVIDIA GPUs (with live status indicator + colocated RTX 20/30 INT8 Precision Tier dropdown).
+// 3. Apply Live triggers MARK_ALL_BACKENDS_CHANGED() only when the matching feature is active.
+// 4. Advanced DLSS RR per-tier presets guard on DLSSDRenderPresetOverride (not RenderPresetOverride).
+// 5. Rarely-touched SM86 knobs (Optimized Kernels, SR Preset Lock, Kernel Image, Router, etc.) live
+//    inside a collapsed "Advanced SM86 Settings" header so the everyday Frame Gen section stays clean.
 
 static std::string ReadFile(const char* path)
 {
@@ -39,7 +40,7 @@ static std::string Between(const std::string& text, const std::string& from, con
 
 int main()
 {
-    std::printf("DLSS SR / DLSSD RR always-visible preset menu tests\n");
+    std::printf("DLSS SR / DLSSD RR preset & SM86 menu organization tests\n");
 
     const std::string menu = ReadFile("OptiScaler/menu/menu_common.cpp");
 
@@ -52,48 +53,68 @@ int main()
         std::printf("  [PASS] Test 1: SR and RR use independent combo state synced on menu open.\n");
     }
 
-    // Test 2: Both sections live under the NVIDIA + DLSSEnabled block outside currentFeature != nullptr.
+    // Test 2: Both sections live under the NVIDIA + DLSSEnabled block with active status and colocated precision tiers.
     {
         const std::string block =
             Between(menu, "if (config->DLSSEnabled.value_or_default() && primaryGpu.vendorId == VendorId::Nvidia)",
                     "\nnamespace\n");
 
-        assert(block.find("ImGui::SeparatorText(\"DLSS Settings (SR)\");") != std::string::npos);
-        assert(block.find("ImGui::SeparatorText(\"DLSSD Settings (RR)\");") != std::string::npos);
+        assert(block.find("ImGui::SeparatorText(\"DLSS Super Resolution (SR)\");") != std::string::npos);
+        assert(block.find("ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");") != std::string::npos);
         assert(
             block.find("const bool activeFeatureReady = (currentFeature != nullptr && !currentFeature->IsFrozen());") !=
             std::string::npos);
-        std::printf("  [PASS] Test 2: Both SR and RR preset sections always render on NVIDIA GPUs.\n");
+        assert(block.find("Active now - Preset applies live") != std::string::npos);
+        assert(block.find("Precision Tier (Restart)##sm86_sr") != std::string::npos);
+        assert(block.find("Precision Tier (Restart)##sm86_rr") != std::string::npos);
+        std::printf("  [PASS] Test 2: Both SR and RR sections render on NVIDIA GPUs with live status and SM86 "
+                    "precision tiers.\n");
     }
 
-    // Test 3: Apply Changes triggers MARK_ALL_BACKENDS_CHANGED() only when the matching feature is active.
+    // Test 3: Apply Live triggers MARK_ALL_BACKENDS_CHANGED() only when the matching feature is active.
     {
-        const std::string srSection = Between(menu, "ImGui::SeparatorText(\"DLSS Settings (SR)\");",
-                                              "ImGui::SeparatorText(\"DLSSD Settings (RR)\");");
-        const std::string rrSection = Between(menu, "ImGui::SeparatorText(\"DLSSD Settings (RR)\");", "\nnamespace\n");
+        const std::string srSection = Between(menu, "ImGui::SeparatorText(\"DLSS Super Resolution (SR)\");",
+                                              "ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");");
+        const std::string rrSection =
+            Between(menu, "ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");", "\nnamespace\n");
 
-        assert(srSection.find("ImGui::Button(\"Apply Changes##dlss_sr\")") != std::string::npos);
+        assert(srSection.find("ImGui::Button(\"Apply Live##dlss_sr\")") != std::string::npos);
         assert(srSection.find("if (activeIsDlssSr)") != std::string::npos);
         assert(srSection.find("MARK_ALL_BACKENDS_CHANGED();") != std::string::npos);
 
-        assert(rrSection.find("ImGui::Button(\"Apply Changes##dlss_rr\")") != std::string::npos);
+        assert(rrSection.find("ImGui::Button(\"Apply Live##dlss_rr\")") != std::string::npos);
         assert(rrSection.find("if (activeIsDlssd)") != std::string::npos);
         assert(rrSection.find("state.newBackend = Upscaler::DLSSD;") != std::string::npos);
         assert(rrSection.find("MARK_ALL_BACKENDS_CHANGED();") != std::string::npos);
-        std::printf("  [PASS] Test 3: Apply Changes guards live backend reload on matching active feature.\n");
+        std::printf("  [PASS] Test 3: Apply Live guards backend reload on matching active feature.\n");
     }
 
-    // Test 4: Advanced DLSSD RR per-tier presets are disabled by DLSSDRenderPresetOverride (not RenderPresetOverride).
+    // Test 4: Advanced DLSS RR per-tier presets are disabled by DLSSDRenderPresetOverride (not RenderPresetOverride).
     {
         const std::string advRr =
-            Between(menu, "ScopedCollapsingHeader(\"Advanced DLSSD RR Settings\")", "\nnamespace\n");
+            Between(menu, "ScopedCollapsingHeader(\"Advanced DLSS RR Settings\")", "\nnamespace\n");
         assert(advRr.find(
                    "ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() || rrOverridden);") !=
                std::string::npos);
         assert(advRr.find("config->RenderPresetOverride") == std::string::npos);
-        std::printf("  [PASS] Test 4: Advanced DLSSD RR controls check DLSSDRenderPresetOverride.\n");
+        std::printf("  [PASS] Test 4: Advanced DLSS RR controls check DLSSDRenderPresetOverride.\n");
     }
 
-    std::printf("ALL DLSS PRESET MENU VISIBILITY TESTS PASSED!\n");
+    // Test 5: Advanced SM86 knobs live inside a collapsed header, keeping everyday FG controls uncluttered.
+    {
+        const std::string fgSection =
+            Between(menu, "DLSS-G Mode (Restart)##sm86", "MarkMenuSection(\"FG: DLSS MFG unlocker\");");
+        const size_t advPos = fgSection.find("ScopedCollapsingHeader(\"Advanced SM86 Settings\")");
+        assert(advPos != std::string::npos);
+        assert(fgSection.find("UI Recomposition Preset##sm86") < advPos);
+        assert(fgSection.find("Optimized Kernels##sm86") > advPos);
+        assert(fgSection.find("SR Preset Lock (SM86)##sm86") > advPos);
+        assert(fgSection.find("Kernel Image##sm86") > advPos);
+        assert(fgSection.find("Router Architecture##sm86") > advPos);
+        assert(fgSection.find("Mod Logging Level##sm86") > advPos);
+        std::printf("  [PASS] Test 5: Rarely-touched SM86 knobs are grouped inside Advanced SM86 Settings.\n");
+    }
+
+    std::printf("ALL DLSS PRESET & SM86 MENU ORGANIZATION TESTS PASSED!\n");
     return 0;
 }
