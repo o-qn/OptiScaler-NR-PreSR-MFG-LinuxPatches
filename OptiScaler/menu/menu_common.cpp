@@ -187,7 +187,8 @@ static std::vector<std::string> splashText = { "Cope smarter, not harder",
 static std::string updateNoticeTag;
 static std::string updateNoticeUrl;
 static float lastMenuScale = 0.0f;
-static CustomOptional<uint32_t> comboPreset { 0 };
+static CustomOptional<uint32_t> comboSrPreset { 0 };
+static CustomOptional<uint32_t> comboRrPreset { 0 };
 static int lastKey = 0;
 static bool inputDlssNr = false;
 static bool capturingKey = false;
@@ -1589,13 +1590,8 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
                 state.artursFgFileAvailable = enablerExists.Get(optiPath / L"dlss-enabler-headless.dll");
                 state.nukemsFgFileAvailable = nukemsExists.Get(optiPath / L"dlssg_to_fsr3_amd_is_better.dll");
 
-                if (State::Instance().currentFeature != nullptr)
-                {
-                    if (State::Instance().currentFeature->GetUpscalerType() == Upscaler::DLSSD)
-                        comboPreset = config->DLSSDRenderPresetForAll.value_or_default();
-                    else if (State::Instance().currentFeature->GetUpscalerType() == Upscaler::DLSS)
-                        comboPreset = config->RenderPresetForAll.value_or_default();
-                }
+                comboSrPreset = config->RenderPresetForAll.value_or_default();
+                comboRrPreset = config->DLSSDRenderPresetForAll.value_or_default();
             }
             else
             {
@@ -3067,113 +3063,58 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                 }
             }
         }
+    }
 
-        // DLSS -----------------
-        if ((config->DLSSEnabled.value_or_default() && currentBackend == Upscaler::DLSS &&
-             currentFeature->Version().major > 2) ||
-            usesDlssd)
+    // DLSS SR & DLSSD RR Preset Overrides (always visible on NVIDIA GPUs, even in menus or when the other is active)
+    if (config->DLSSEnabled.value_or_default() && primaryGpu.vendorId == VendorId::Nvidia)
+    {
+        const bool activeFeatureReady = (currentFeature != nullptr && !currentFeature->IsFrozen());
+        const bool activeIsDlssSr = activeFeatureReady && currentFeature->GetUpscalerType() == Upscaler::DLSS;
+        const bool activeIsDlssd = activeFeatureReady && currentFeature->GetUpscalerType() == Upscaler::DLSSD;
+
+        // DLSS Super Resolution Settings -----------------
         {
+            ImGui::SeparatorText("DLSS Settings (SR)");
 
-            if (usesDlssd)
-                ImGui::SeparatorText("DLSSD Settings");
-            else
-                ImGui::SeparatorText("DLSS Settings");
-
-            auto overridden =
-                usesDlssd ? state.dlssdPresetsOverriddenExternally : state.dlssPresetsOverriddenExternally;
-
-            if (overridden)
+            const bool srOverridden = state.dlssPresetsOverriddenExternally;
+            if (srOverridden)
             {
                 ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
                 ShowHelpMarker("This usually happens due to using tools\n"
                                "such as Nvidia App or Nvidia Inspector");
-                // ImGui::Text("Selecting setting below will disable that external override\n"
-                //             "but you need to Save Settings and restart the game");
-
                 ImGui::Spacing();
             }
 
-            if (usesDlssd)
-            {
-                if (bool pOverride = config->DLSSDRenderPresetOverride.value_or_default();
-                    ImGui::Checkbox("Render Presets Override", &pOverride))
-                    config->DLSSDRenderPresetOverride = pOverride;
+            if (bool pOverride = config->RenderPresetOverride.value_or_default();
+                ImGui::Checkbox("Render Presets Override##dlss_sr", &pOverride))
+                config->RenderPresetOverride = pOverride;
 
-                ShowHelpMarker("Each render preset has it strengths and weaknesses\n"
-                               "Override to potentially improve image quality\n"
-                               "Press apply after enable/disable");
+            ShowHelpMarker("Each DLSS SR render preset has its strengths and weaknesses.\n"
+                           "Press Apply Changes for instant live update when DLSS SR is active.");
 
-                /*
-                auto currentPresetIndex = GetPresetIndex(currentFeature, true);
-
-                if (currentPresetIndex == 0)
-                    ImGui::Text("Current Preset: Default");
-                else
-                    ImGui::Text("Current Preset: %c", 64 + currentPresetIndex);
-                */
-
-                ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() /*|| overridden*/);
-                ImGui::PushItemWidth(135.0f * menuResScale);
-
-                AddDLSSDRenderPreset("Override Preset", &comboPreset);
-
-                ImGui::PopItemWidth();
-                ImGui::EndDisabled();
-            }
-            else
-            {
-                if (bool pOverride = config->RenderPresetOverride.value_or_default();
-                    ImGui::Checkbox("Render Presets Override", &pOverride))
-                    config->RenderPresetOverride = pOverride;
-
-                ShowHelpMarker("Each render preset has it strengths and weaknesses\n"
-                               "Override to potentially improve image quality\n"
-                               "Press Apply after enable/disable");
-
-                /*
-                auto currentPresetIndex = GetPresetIndex(currentFeature, false);
-
-                if (currentPresetIndex == 0)
-                    ImGui::Text("Current Preset: Default");
-                else
-                    ImGui::Text("Current Preset: %c", 64 + currentPresetIndex);
-                */
-
-                ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() /*|| overridden*/);
-
-                ImGui::PushItemWidth(135.0f * menuResScale);
-
-                AddDLSSRenderPreset("Override Preset", &comboPreset);
-
-                ImGui::PopItemWidth();
-                ImGui::EndDisabled();
-            }
+            ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default());
+            ImGui::PushItemWidth(135.0f * menuResScale);
+            AddDLSSRenderPreset("Override Preset##dlss_sr", &comboSrPreset);
+            ImGui::PopItemWidth();
+            ImGui::EndDisabled();
 
             ImGui::SameLine(0.0f, 6.0f);
 
-            if (ImGui::Button("Apply Changes"))
+            if (ImGui::Button("Apply Changes##dlss_sr"))
             {
-                LOG_DEBUG("Applying DLSS/DLSSD preset override changes, preset index: {}",
-                          comboPreset.value_or_default());
-
-                if (usesDlssd)
+                LOG_DEBUG("Applying DLSS SR preset override changes, preset index: {}",
+                          comboSrPreset.value_or_default());
+                config->RenderPresetForAll = comboSrPreset.value_or_default();
+                if (activeIsDlssSr)
                 {
-                    config->DLSSDRenderPresetForAll = comboPreset.value_or_default();
-                    state.newBackend = Upscaler::DLSSD;
-                }
-                else
-                {
-                    config->RenderPresetForAll = comboPreset.value_or_default();
                     state.newBackend = currentBackend;
+                    MARK_ALL_BACKENDS_CHANGED();
                 }
-
-                MARK_ALL_BACKENDS_CHANGED();
             }
 
             ImGui::Spacing();
 
-            if (auto ch = ScopedCollapsingHeader(usesDlssd ? "Advanced DLSSD Settings" : "Advanced DLSS Settings");
-                ch.IsHeaderOpen())
+            if (auto ch = ScopedCollapsingHeader("Advanced DLSS SR Settings"); ch.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 ImGui::Spacing();
@@ -3186,28 +3127,78 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                                "Fixes OptiScaler preset override not working with certain games\n"
                                "Requires a game restart");
 
-                ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() || overridden);
+                ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() || srOverridden);
                 ImGui::Spacing();
                 ImGui::PushItemWidth(135.0f * menuResScale);
+                AddDLSSRenderPreset("DLAA Preset##dlss_sr", &config->RenderPresetDLAA);
+                AddDLSSRenderPreset("UltraQ Preset##dlss_sr", &config->RenderPresetUltraQuality);
+                AddDLSSRenderPreset("Quality Preset##dlss_sr", &config->RenderPresetQuality);
+                AddDLSSRenderPreset("Balanced Preset##dlss_sr", &config->RenderPresetBalanced);
+                AddDLSSRenderPreset("Perf Preset##dlss_sr", &config->RenderPresetPerformance);
+                AddDLSSRenderPreset("UltraP Preset##dlss_sr", &config->RenderPresetUltraPerformance);
+                ImGui::PopItemWidth();
+                ImGui::EndDisabled();
 
-                if (usesDlssd)
+                ImGui::Spacing();
+                ImGui::Spacing();
+            }
+        }
+
+        // DLSSD Ray Reconstruction Settings -----------------
+        {
+            ImGui::SeparatorText("DLSSD Settings (RR)");
+
+            const bool rrOverridden = state.dlssdPresetsOverriddenExternally;
+            if (rrOverridden)
+            {
+                ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
+                ShowHelpMarker("This usually happens due to using tools\n"
+                               "such as Nvidia App or Nvidia Inspector");
+                ImGui::Spacing();
+            }
+
+            if (bool pOverride = config->DLSSDRenderPresetOverride.value_or_default();
+                ImGui::Checkbox("Render Presets Override##dlss_rr", &pOverride))
+                config->DLSSDRenderPresetOverride = pOverride;
+
+            ShowHelpMarker("Each DLSS Ray Reconstruction preset has its strengths and weaknesses.\n"
+                           "Press Apply Changes for instant live update when Ray Reconstruction is active.");
+
+            ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default());
+            ImGui::PushItemWidth(135.0f * menuResScale);
+            AddDLSSDRenderPreset("Override Preset##dlss_rr", &comboRrPreset);
+            ImGui::PopItemWidth();
+            ImGui::EndDisabled();
+
+            ImGui::SameLine(0.0f, 6.0f);
+
+            if (ImGui::Button("Apply Changes##dlss_rr"))
+            {
+                LOG_DEBUG("Applying DLSSD RR preset override changes, preset index: {}",
+                          comboRrPreset.value_or_default());
+                config->DLSSDRenderPresetForAll = comboRrPreset.value_or_default();
+                if (activeIsDlssd)
                 {
-                    AddDLSSDRenderPreset("DLAA Preset", &config->DLSSDRenderPresetDLAA);
-                    AddDLSSDRenderPreset("UltraQ Preset", &config->DLSSDRenderPresetUltraQuality);
-                    AddDLSSDRenderPreset("Quality Preset", &config->DLSSDRenderPresetQuality);
-                    AddDLSSDRenderPreset("Balanced Preset", &config->DLSSDRenderPresetBalanced);
-                    AddDLSSDRenderPreset("Perf Preset", &config->DLSSDRenderPresetPerformance);
-                    AddDLSSDRenderPreset("UltraP Preset", &config->DLSSDRenderPresetUltraPerformance);
+                    state.newBackend = Upscaler::DLSSD;
+                    MARK_ALL_BACKENDS_CHANGED();
                 }
-                else
-                {
-                    AddDLSSRenderPreset("DLAA Preset", &config->RenderPresetDLAA);
-                    AddDLSSRenderPreset("UltraQ Preset", &config->RenderPresetUltraQuality);
-                    AddDLSSRenderPreset("Quality Preset", &config->RenderPresetQuality);
-                    AddDLSSRenderPreset("Balanced Preset", &config->RenderPresetBalanced);
-                    AddDLSSRenderPreset("Perf Preset", &config->RenderPresetPerformance);
-                    AddDLSSRenderPreset("UltraP Preset", &config->RenderPresetUltraPerformance);
-                }
+            }
+
+            ImGui::Spacing();
+
+            if (auto ch = ScopedCollapsingHeader("Advanced DLSSD RR Settings"); ch.IsHeaderOpen())
+            {
+                ScopedIndent indent {};
+                ImGui::Spacing();
+
+                ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() || rrOverridden);
+                ImGui::PushItemWidth(135.0f * menuResScale);
+                AddDLSSDRenderPreset("DLAA Preset##dlss_rr", &config->DLSSDRenderPresetDLAA);
+                AddDLSSDRenderPreset("UltraQ Preset##dlss_rr", &config->DLSSDRenderPresetUltraQuality);
+                AddDLSSDRenderPreset("Quality Preset##dlss_rr", &config->DLSSDRenderPresetQuality);
+                AddDLSSDRenderPreset("Balanced Preset##dlss_rr", &config->DLSSDRenderPresetBalanced);
+                AddDLSSDRenderPreset("Perf Preset##dlss_rr", &config->DLSSDRenderPresetPerformance);
+                AddDLSSDRenderPreset("UltraP Preset##dlss_rr", &config->DLSSDRenderPresetUltraPerformance);
                 ImGui::PopItemWidth();
                 ImGui::EndDisabled();
 
