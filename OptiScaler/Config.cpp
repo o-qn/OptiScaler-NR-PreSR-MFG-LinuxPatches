@@ -168,6 +168,47 @@ bool Config::Reload(std::filesystem::path iniPath)
                 else
                     FGDLSSGAmpereMfgPreset.set_from_config("Auto");
             }
+            if (auto dlssgMode = readString("DLSSG", "AmpereMfgDlssgMode"); dlssgMode.has_value())
+            {
+                if (lstrcmpiA(dlssgMode.value().c_str(), "performance") == 0 ||
+                    lstrcmpiA(dlssgMode.value().c_str(), "perf") == 0)
+                    FGDLSSGAmpereMfgDlssgMode.set_from_config("Performance");
+                else
+                    FGDLSSGAmpereMfgDlssgMode.set_from_config("Quality");
+            }
+            if (auto srMode = readString("DLSSG", "AmpereMfgSrMode"); srMode.has_value())
+            {
+                if (lstrcmpiA(srMode.value().c_str(), "precision") == 0 ||
+                    lstrcmpiA(srMode.value().c_str(), "int8") == 0 ||
+                    lstrcmpiA(srMode.value().c_str(), "auto-int8") == 0)
+                    FGDLSSGAmpereMfgSrMode.set_from_config("Precision");
+                else if (lstrcmpiA(srMode.value().c_str(), "performance") == 0 ||
+                         lstrcmpiA(srMode.value().c_str(), "perf") == 0 ||
+                         lstrcmpiA(srMode.value().c_str(), "auto-perf") == 0)
+                    FGDLSSGAmpereMfgSrMode.set_from_config("Performance");
+                else
+                    FGDLSSGAmpereMfgSrMode.set_from_config("Off");
+            }
+            if (auto srPreset = readString("DLSSG", "AmpereMfgSrPreset"); srPreset.has_value())
+            {
+                if (lstrcmpiA(srPreset.value().c_str(), "m") == 0)
+                    FGDLSSGAmpereMfgSrPreset.set_from_config("M");
+                else if (lstrcmpiA(srPreset.value().c_str(), "l") == 0)
+                    FGDLSSGAmpereMfgSrPreset.set_from_config("L");
+                else
+                    FGDLSSGAmpereMfgSrPreset.set_from_config("Auto");
+            }
+            if (auto rrMode = readString("DLSSG", "AmpereMfgRrMode"); rrMode.has_value())
+            {
+                if (lstrcmpiA(rrMode.value().c_str(), "precision") == 0 ||
+                    lstrcmpiA(rrMode.value().c_str(), "mixed") == 0)
+                    FGDLSSGAmpereMfgRrMode.set_from_config("Precision");
+                else if (lstrcmpiA(rrMode.value().c_str(), "performance") == 0 ||
+                         lstrcmpiA(rrMode.value().c_str(), "perf") == 0)
+                    FGDLSSGAmpereMfgRrMode.set_from_config("Performance");
+                else
+                    FGDLSSGAmpereMfgRrMode.set_from_config("Off");
+            }
             if (auto spoofArch = readString("DLSSG", "AmpereMfgSpoofArchToGame"); spoofArch.has_value())
             {
                 if (lstrcmpiA(spoofArch.value().c_str(), "1") == 0 ||
@@ -1291,6 +1332,12 @@ bool Config::SaveIni(std::filesystem::path destination)
                      GetIntValue(Instance()->FGDLSSGAmpereMfgOptimized.value_for_config()).c_str());
         ini.SetValue("DLSSG", "AmpereMfgPreset",
                      Instance()->FGDLSSGAmpereMfgPreset.value_for_config_or("auto").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgDlssgMode",
+                     Instance()->FGDLSSGAmpereMfgDlssgMode.value_for_config_or("Quality").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgSrMode", Instance()->FGDLSSGAmpereMfgSrMode.value_for_config_or("Off").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgSrPreset",
+                     Instance()->FGDLSSGAmpereMfgSrPreset.value_for_config_or("Auto").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgRrMode", Instance()->FGDLSSGAmpereMfgRrMode.value_for_config_or("Off").c_str());
         ini.SetValue("DLSSG", "AmpereMfgSpoofArchToGame",
                      Instance()->FGDLSSGAmpereMfgSpoofArchToGame.value_for_config_or("auto").c_str());
         ini.SetValue("DLSSG", "AmpereMfgLogLevel",

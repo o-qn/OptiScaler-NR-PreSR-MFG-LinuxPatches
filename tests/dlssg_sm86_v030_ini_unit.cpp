@@ -376,6 +376,41 @@ int main()
         std::printf("  [PASS] Case 16: sdli1995 0.4.0 dual compatibility ([DLSSG], Engine=DLSS, Preset C) verified\n");
     }
 
-    std::printf("=== All DLSSG SM86 0.3.x / 0.4.0 INI & Configuration Unit Tests PASSED! ===\n");
+    // Test 17: sdli1995 0.4.3 [DLSSG] Mode, [SuperResolution] Mode (tier + preset), and [RayReconstruction] Mode
+    {
+        assert(ResolveDlssgIniMode("Quality") == "Quality");
+        assert(ResolveDlssgIniMode("Performance") == "Performance");
+        assert(ResolveDlssgIniMode("invalid") == "Quality");
+
+        assert(ResolveSuperResolutionIniMode("Off", "Auto") == "Off");
+        assert(ResolveSuperResolutionIniMode("Precision", "Auto") == "Auto-INT8");
+        assert(ResolveSuperResolutionIniMode("Performance", "Auto") == "Auto-PERF");
+        assert(ResolveSuperResolutionIniMode("Off", "M") == "M-FP16");
+        assert(ResolveSuperResolutionIniMode("Precision", "M") == "M-INT8");
+        assert(ResolveSuperResolutionIniMode("Performance", "M") == "M-PERF");
+        assert(ResolveSuperResolutionIniMode("Off", "L") == "L-FP16");
+        assert(ResolveSuperResolutionIniMode("Precision", "L") == "L-INT8");
+        assert(ResolveSuperResolutionIniMode("Performance", "L") == "L-PERF");
+
+        assert(ResolveRayReconstructionIniMode("Off") == "Off");
+        assert(ResolveRayReconstructionIniMode("Precision") == "Mixed");
+        assert(ResolveRayReconstructionIniMode("Performance") == "Performance");
+
+        std::string ini043 = FormatIniContent030(5, 1, "A", "PTX", 0, "SM86", 1, "Auto", false, 0.0f, false, false,
+                                                 0x170, "Performance", "Performance", "M", "Performance");
+        assert(ini043.find("[DLSSG]\nOptimized=1\nPreset=A\nMode=Performance\n") != std::string::npos);
+        assert(ini043.find("[SuperResolution]\nMode=M-PERF\n") != std::string::npos);
+        assert(ini043.find("[RayReconstruction]\nMode=Performance\n") != std::string::npos);
+
+        std::string ini043Prec = FormatIniContent030(3, 1, "Auto", "Auto", 0, "Auto", 1, "Auto", false, 0.0f, false,
+                                                     false, 0x170, "Quality", "Precision", "Auto", "Precision");
+        assert(ini043Prec.find("[DLSSG]\nOptimized=1\nPreset=Auto\nMode=Quality\n") != std::string::npos);
+        assert(ini043Prec.find("[SuperResolution]\nMode=Auto-INT8\n") != std::string::npos);
+        assert(ini043Prec.find("[RayReconstruction]\nMode=Mixed\n") != std::string::npos);
+
+        std::printf("  [PASS] Case 17: sdli1995 0.4.3 SR/RR/DLSS-G precision tiers and presets verified\n");
+    }
+
+    std::printf("=== All DLSSG SM86 0.3.x / 0.4.x INI & Configuration Unit Tests PASSED! ===\n");
     return 0;
 }

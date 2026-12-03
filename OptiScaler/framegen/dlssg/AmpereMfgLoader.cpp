@@ -347,6 +347,10 @@ std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime, bool has
                                        configuredRouter, hasSm75Support, is3101Runtime);
     const int optimized = cfg->FGDLSSGAmpereMfgOptimized.value_or(1);
     const std::string preset = cfg->FGDLSSGAmpereMfgPreset.value_or("Auto");
+    const std::string dlssgMode = cfg->FGDLSSGAmpereMfgDlssgMode.value_or_default();
+    const std::string srMode = cfg->FGDLSSGAmpereMfgSrMode.value_or_default();
+    const std::string srPreset = cfg->FGDLSSGAmpereMfgSrPreset.value_or_default();
+    const std::string rrMode = cfg->FGDLSSGAmpereMfgRrMode.value_or_default();
     const std::string spoofArch = cfg->FGDLSSGAmpereMfgSpoofArchToGame.value_or("Auto");
     int logLevel = cfg->FGDLSSGAmpereMfgLogLevel.value_or(1);
     if (logLevel < 0 || logLevel > 3)
@@ -354,16 +358,18 @@ std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime, bool has
 
     const float dynamicTargetFps = cfg->FGDLSSGFramerateTargetDMFG.value_or(0.0f);
 
-    LOG_INFO("AmpereMfgLoader: 0.3.x INI: MaxFrames: {}, Optimized: {}, Preset: {}, Router: {}, SpoofArch: {}, "
-             "LogLevel: {}, DynamicMFG: {}, TargetFPS: {} (hasSm75Support: {}, is3101Runtime: {}, "
-             "hasDynamicMfgSupport: {}) for GPU: {}",
-             maxFrames, optimized, preset, router, spoofArch, logLevel, dynamicMfg, dynamicTargetFps, hasSm75Support,
-             is3101Runtime, hasDynamicMfgSupport, IdentifyGpu::getPrimaryGpu().name);
+    LOG_INFO("AmpereMfgLoader: 0.3.x/0.4.x INI: MaxFrames: {}, Optimized: {}, Preset: {}, DlssgMode: {}, SR: {}, RR: "
+             "{}, Router: {}, SpoofArch: {}, LogLevel: {}, DynamicMFG: {}, TargetFPS: {} (hasSm75Support: {}, "
+             "is3101Runtime: {}, hasDynamicMfgSupport: {}) for GPU: {}",
+             maxFrames, optimized, preset, ResolveDlssgIniMode(dlssgMode),
+             ResolveSuperResolutionIniMode(srMode, srPreset), ResolveRayReconstructionIniMode(rrMode), router,
+             spoofArch, logLevel, dynamicMfg, dynamicTargetFps, hasSm75Support, is3101Runtime, hasDynamicMfgSupport,
+             IdentifyGpu::getPrimaryGpu().name);
 
-    return FormatIniContent030(maxFrames, optimized, preset, kernelImg, hwBilinear, router, logLevel, spoofArch,
-                               dynamicMfg, dynamicTargetFps, hasDynamicMfgSupport,
-                               State::Instance().ampereMfgInternalActive,
-                               static_cast<uint32_t>(gpu.nvidiaArchInfo.architecture_id));
+    return FormatIniContent030(
+        maxFrames, optimized, preset, kernelImg, hwBilinear, router, logLevel, spoofArch, dynamicMfg, dynamicTargetFps,
+        hasDynamicMfgSupport, State::Instance().ampereMfgInternalActive,
+        static_cast<uint32_t>(gpu.nvidiaArchInfo.architecture_id), dlssgMode, srMode, srPreset, rrMode);
 }
 
 std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime)

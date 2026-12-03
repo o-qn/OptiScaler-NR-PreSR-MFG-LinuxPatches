@@ -3821,6 +3821,65 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                            "C: FG Lite: 30-50% faster kernel execution with lighter candidate blending.\n"
                            "Save Settings and restart to apply.");
 
+            // DLSS-G Mode combo (sdli1995 0.4.3+)
+            const char* dlssgModeOptions[] = { "Quality (Default)", "Performance (INT8 Sparse)" };
+            std::string currentDlssgMode = config->FGDLSSGAmpereMfgDlssgMode.value_or_default();
+            int dlssgModeIdx = (currentDlssgMode == "Performance") ? 1 : 0;
+            if (ImGui::Combo("DLSS-G Mode##sm86", &dlssgModeIdx, dlssgModeOptions, 2))
+            {
+                const char* storedDlssgModes[] = { "Quality", "Performance" };
+                config->FGDLSSGAmpereMfgDlssgMode = std::string(storedDlssgModes[dlssgModeIdx]);
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ [DLSSG] Mode:\n"
+                           "Quality: Bit-exact default path.\n"
+                           "Performance: INT8 2:4 sparse + zero-cand fast path, lower VRAM.\n"
+                           "Save Settings and restart to apply.");
+
+            // DLSS Super Resolution Acceleration Tier combo (sdli1995 0.4.3+)
+            const char* srModeOptions[] = { "Default (Off)", "Precision (INT8)", "Performance (2:4 Sparse)" };
+            std::string currentSrMode = config->FGDLSSGAmpereMfgSrMode.value_or_default();
+            int srModeIdx = (currentSrMode == "Precision") ? 1 : (currentSrMode == "Performance") ? 2 : 0;
+            if (ImGui::Combo("DLSS SR Accel Tier##sm86", &srModeIdx, srModeOptions, 3))
+            {
+                const char* storedSrModes[] = { "Off", "Precision", "Performance" };
+                config->FGDLSSGAmpereMfgSrMode = std::string(storedSrModes[srModeIdx]);
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ [SuperResolution] INT8 acceleration (requires dlssg_sm86\\sr\\):\n"
+                           "Default (Off): Native NVIDIA SR.\n"
+                           "Precision: High-fidelity dense INT8 (~1.2-1.4x faster pass).\n"
+                           "Performance: INT8 + 2:4 hardware sparsity (~1.6-1.8x faster pass).\n"
+                           "Save Settings and restart to apply.");
+
+            // DLSS Super Resolution Preset Override combo (sdli1995 0.4.3+)
+            const char* srPresetOptions[] = { "Auto (M on Perf, L on UltraPerf)", "Preset M (All Tiers)",
+                                              "Preset L (All Tiers)" };
+            std::string currentSrPreset = config->FGDLSSGAmpereMfgSrPreset.value_or_default();
+            int srPresetIdx = (currentSrPreset == "M") ? 1 : (currentSrPreset == "L") ? 2 : 0;
+            if (ImGui::Combo("DLSS SR Preset (SM86)##sm86", &srPresetIdx, srPresetOptions, 3))
+            {
+                const char* storedSrPresets[] = { "Auto", "M", "L" };
+                config->FGDLSSGAmpereMfgSrPreset = std::string(storedSrPresets[srPresetIdx]);
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ global DLSS 4.5 SR preset lock:\n"
+                           "Auto: Keeps DLAA/Quality/Balanced native; accelerates Perf (M) & UltraPerf (L).\n"
+                           "Preset M / L: Forces Preset M or L across all quality tiers with the chosen SR tier.\n"
+                           "Save Settings and restart to apply.");
+
+            // DLSS Ray Reconstruction Acceleration Tier combo (sdli1995 0.4.3+)
+            const char* rrModeOptions[] = { "Default (Off)", "Precision (Mixed)", "Performance (Fast)" };
+            std::string currentRrMode = config->FGDLSSGAmpereMfgRrMode.value_or_default();
+            int rrModeIdx = (currentRrMode == "Precision") ? 1 : (currentRrMode == "Performance") ? 2 : 0;
+            if (ImGui::Combo("DLSS RR Accel Tier##sm86", &rrModeIdx, rrModeOptions, 3))
+            {
+                const char* storedRrModes[] = { "Off", "Precision", "Performance" };
+                config->FGDLSSGAmpereMfgRrMode = std::string(storedRrModes[rrModeIdx]);
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ [RayReconstruction] INT8 acceleration (requires dlssg_sm86\\rr\\):\n"
+                           "Default (Off): Native NVIDIA Ray Reconstruction.\n"
+                           "Precision (Mixed): Near-lossless INT8 (~1.35x faster RR pass).\n"
+                           "Performance: Fastest zero-flicker INT8 (~1.42x faster, ~+15% native FPS in PT).\n"
+                           "Save Settings and restart to apply.");
+
             // KernelImage combo
             std::string resolvedAuto = AmpereMfgLoader::ResolveAutoKernelImage();
             std::string autoLabel = (resolvedAuto != "Auto") ? "Auto (" + resolvedAuto + " on this GPU)" : "Auto";

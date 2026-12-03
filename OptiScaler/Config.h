@@ -700,6 +700,18 @@ class Config
        // 3=fastest lossy
     CustomOptional<std::string, NoDefault>
         FGDLSSGAmpereMfgPreset; // 0.4.0+: UI recomposition / FG Lite preset: Auto / A / B / C
+    CustomOptional<std::string> FGDLSSGAmpereMfgDlssgMode {
+        "Quality"
+    }; // 0.4.3+: DLSS-G mode: Quality (default) / Performance (INT8 2:4 sparse)
+    CustomOptional<std::string> FGDLSSGAmpereMfgSrMode {
+        "Off"
+    }; // 0.4.3+: DLSS SR INT8 acceleration tier: Off (default) / Precision / Performance
+    CustomOptional<std::string> FGDLSSGAmpereMfgSrPreset {
+        "Auto"
+    }; // 0.4.3+: DLSS SR preset override via dlssg_sm86: Auto / M / L
+    CustomOptional<std::string> FGDLSSGAmpereMfgRrMode {
+        "Off"
+    }; // 0.4.3+: DLSS RR INT8 acceleration tier: Off (default) / Precision (Mixed) / Performance
     CustomOptional<std::string, NoDefault>
         FGDLSSGAmpereMfgSpoofArchToGame; // 0.3.3: Streamline/Game arch spoofing: auto / 1 / 0
     CustomOptional<int> FGDLSSGAmpereMfgLogLevel {

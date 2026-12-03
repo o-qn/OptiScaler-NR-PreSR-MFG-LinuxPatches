@@ -325,7 +325,7 @@ if ($IncludeAmpereMfg) {
         $sm86Dll = "$sm86Src\version.dll"
     }
     if ($UpdateAmpereMfg -or (-not (Test-Path -LiteralPath $sm86Dll))) {
-        Write-Host "Acquiring verified SM75/SM86 0.4.2 runtime from sdli1995 repository..."
+        Write-Host "Acquiring verified SM75/SM86 0.4.3 runtime from sdli1995 repository..."
         if (-not (Test-Path -LiteralPath $sm86Src)) {
             New-Item -ItemType Directory -Force -Path $sm86Src | Out-Null
         }
@@ -335,8 +335,8 @@ if ($IncludeAmpereMfg) {
         } else {
             git -C $sm86Src remote set-url origin https://github.com/sdli1995/dlssg_for_sm86.git
         }
-        git -C $sm86Src fetch --depth 1 origin tags/0.4.2
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch pinned SM75/SM86 0.4.2 runtime from sdli1995 repository' }
+        git -C $sm86Src fetch --depth 1 origin tags/0.4.3
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch pinned SM75/SM86 0.4.3 runtime from sdli1995 repository' }
         git -C $sm86Src checkout --detach FETCH_HEAD
         $sm86Dll = "$sm86Src\version.dll"
     }
@@ -351,12 +351,12 @@ if ($IncludeAmpereMfg) {
         Copy-Item -LiteralPath $sm86Ini -Destination "$sm86DestDir\dlssg_sm86.ini"
     }
 
-    # Modular dlssg_sm86 layout (backend, kernels, runtime required; sr and xefg excluded)
+    # Modular dlssg_sm86 layout (backend, kernels, runtime required; sr/rr preserved if present; xefg excluded)
     $sm86RuntimeDir = "$sm86Src\dlssg_sm86"
     $targetModularDir = "$sm86DestDir\dlssg_sm86"
     if (Test-Path -LiteralPath $sm86RuntimeDir) {
         New-Item -ItemType Directory -Force -Path $targetModularDir | Out-Null
-        $components = @('backend', 'kernels', 'runtime')
+        $components = @('backend', 'kernels', 'runtime', 'sr', 'rr')
         foreach ($comp in $components) {
             $srcComp = Join-Path $sm86RuntimeDir $comp
             $destComp = Join-Path $targetModularDir $comp
@@ -365,7 +365,7 @@ if ($IncludeAmpereMfg) {
                 Copy-Item -LiteralPath $srcComp -Destination $targetModularDir -Recurse -Force
             }
         }
-        foreach ($ex in @('sr', 'xefg')) {
+        foreach ($ex in @('xefg')) {
             $exDir = Join-Path $targetModularDir $ex
             if (Test-Path -LiteralPath $exDir) {
                 Remove-Item -LiteralPath $exDir -Recurse -Force
@@ -383,7 +383,7 @@ if ($IncludeAmpereMfg) {
     if (Test-Path -LiteralPath $notices) {
         Copy-Item -LiteralPath $notices -Destination "$sm86DestDir\THIRD_PARTY_NOTICES.txt"
     }
-    # The mod is MIT since 0.4.2 and its notice must ship with its DLLs. Only the release zip has LICENSE.md;
+    # The mod is MIT-licensed and its notice must ship with its DLLs. Only the release zip has LICENSE.md;
     # the git tag fetched above does not, so the vendored copy is the fallback.
     $sm86License = "$sm86Src\LICENSE.md"
     if (-not (Test-Path -LiteralPath $sm86License)) {

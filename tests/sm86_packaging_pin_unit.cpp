@@ -50,7 +50,7 @@ int main()
     assert(scriptTags.size() == 1 && workflowTags.size() == 1);
     assert(scriptTags == workflowTags && "script and workflow must pin the same dlssg_for_sm86 release");
     const std::string pinned = *scriptTags.begin();
-    assert(pinned == "0.4.2");
+    assert(pinned == "0.4.3");
     std::printf("Test 1 PASS: both release paths pin dlssg_for_sm86 %s\n", pinned.c_str());
 
     // Test 2
@@ -61,14 +61,14 @@ int main()
     std::puts("Test 2 PASS: messages name the pinned release only");
 
     // Test 3
-    assert(script.find("$components = @('backend', 'kernels', 'runtime')") != std::string::npos);
-    assert(script.find("foreach ($ex in @('sr', 'xefg'))") != std::string::npos);
+    assert(script.find("$components = @('backend', 'kernels', 'runtime', 'sr', 'rr')") != std::string::npos);
+    assert(script.find("foreach ($ex in @('xefg'))") != std::string::npos);
     for (const char* required : { "backend\\sm86_backend.dll", "kernels\\fg_kernels.dll", "runtime\\nvngx_dlssg.dll" })
     {
         assert(script.find(required) != std::string::npos);
         assert(workflow.find(required) != std::string::npos);
     }
-    std::puts("Test 3 PASS: modular components required, sr/xefg pruned");
+    std::puts("Test 3 PASS: modular components required, sr/rr preserved, xefg pruned");
 
     // Test 4
     const std::string vendored = ReadFile("Licenses/dlssg_for_sm86_LICENSE.md");
