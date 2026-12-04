@@ -123,6 +123,7 @@ std::atomic<float> g_reflexBaseFps { 0.0f };
 std::atomic<bool> g_reflexEnvInitialized { false };
 std::atomic<uint32_t> g_swapchainImageCount { 0 };
 std::atomic<bool> g_swapchainBoosted { false };
+std::atomic<int> g_activeDlssgGeneratedFrames { 0 };
 
 void InitReflexEnvOnce()
 {
@@ -796,6 +797,14 @@ bool IsReflexSleepHookActive()
     std::scoped_lock lock(g_reflexMutex);
     return o_SetSleepMode != nullptr && g_hasLastSleepParams;
 }
+
+void NoteActiveDlssgGeneratedFrames(int generatedFrames)
+{
+    const int clamped = (generatedFrames > 0) ? std::clamp(generatedFrames, 1, 5) : 0;
+    g_activeDlssgGeneratedFrames.store(clamped, std::memory_order_relaxed);
+}
+
+int GetActiveDlssgGeneratedFrames() { return g_activeDlssgGeneratedFrames.load(std::memory_order_relaxed); }
 
 void NoteLinuxSwapchainImages(uint32_t imageCount, bool boosted)
 {

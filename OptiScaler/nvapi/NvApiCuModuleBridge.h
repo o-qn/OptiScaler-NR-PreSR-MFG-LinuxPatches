@@ -65,7 +65,9 @@ void SetReflexBaseFpsLimit(float fps);
 float GetReflexBaseFpsLimit();
 bool IsReflexSleepHookActive();
 
-// Telemetry for Linux External FG Vulkan swapchain boost (set in hkvkCreateSwapchainKHR).
+// Telemetry & active DLSS-G multiplier tracking for live Linux External FG Vulkan swapchain boost.
+void NoteActiveDlssgGeneratedFrames(int generatedFrames);
+int GetActiveDlssgGeneratedFrames();
 void NoteLinuxSwapchainImages(uint32_t imageCount, bool boosted);
 void GetLinuxSwapchainStatus(uint32_t& outImageCount, bool& outBoosted);
 } // namespace NvApiCuModuleBridge

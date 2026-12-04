@@ -133,13 +133,13 @@ inline float ParseEnvReflexBaseFps(const char* envOverride)
     return static_cast<float>(std::clamp(val, 10.0, 500.0));
 }
 
-// Computes optimal Vulkan swapchain minImageCount for Linux/vkd3d-proton External MFG (2X-6X).
-// vkd3d-proton defaults to 3 swapchain images, which starves 4X-6X MFG (4-6 frames/cycle) on
-// swapchain acquire (KHR_present_wait). Scaling to (maxGeneratedFrames + 2) gives 1 spare image
-// across all multipliers (2X/3X -> 4, 4X -> 5, 5X -> 6, 6X/auto -> 7), safely within MenuOverlayVk's
-// MaxImages = 8 ceiling and clamped to surface capabilities.
-// Optional env OPTISCALER_VK_IMAGE_COUNT: "0"/"off" disables override; "3".."8" forces count.
-inline uint32_t ResolveLinuxMfgSwapchainImageCount(int configuredMaxFrames, uint32_t currentMinImages,
+// Computes optimal Vulkan swapchain minImageCount for Linux/vkd3d-proton External MFG (2X-6X)
+// based on the game's actual active generated frame count (DLSSG.MultiFrameCount):
+//   - FG off (0) or 2X (1 gen frame): stock 3 images (no unnecessary over-allocation)
+//   - 3X (2) -> 4, 4X (3) -> 5, 5X (4) -> 6, 6X (5) -> 7 (activeGeneratedFrames + 2, clamped to
+//     surface capabilities and MenuOverlayVk's MaxImages = 8 ceiling).
+// Optional env OPTISCALER_VK_IMAGE_COUNT: "0"/"off" disables override; "2".."8" forces count.
+inline uint32_t ResolveLinuxMfgSwapchainImageCount(int activeGeneratedFrames, uint32_t currentMinImages,
                                                    uint32_t surfaceMinImages, uint32_t surfaceMaxImages,
                                                    const char* envOverride)
 {
@@ -164,9 +164,27 @@ inline uint32_t ResolveLinuxMfgSwapchainImageCount(int configuredMaxFrames, uint
             return std::clamp(static_cast<uint32_t>(val), floorImages, hardCeiling);
     }
 
-    const int maxGen = (configuredMaxFrames > 0) ? std::clamp(configuredMaxFrames, 1, 5) : 5;
-    const uint32_t desired = static_cast<uint32_t>(std::clamp(maxGen + 2, 4, 7));
+    if (activeGeneratedFrames <= 0)
+        return currentMinImages;
+
+    const int clampedGen = std::clamp(activeGeneratedFrames, 1, 5);
+    const uint32_t desired = static_cast<uint32_t>(std::clamp(clampedGen + 2, 3, 7));
     return std::clamp(desired, floorImages, std::max(floorImages, autoCeiling));
+}
+
+// Decides whether a live Vulkan swapchain rebuild (via one-shot VK_ERROR_OUT_OF_DATE_KHR) is needed.
+// Prevents rebuild loops whenever the swapchain already matches desiredImages or when the driver
+// settled on a different image count for the exact same requested count (e.g. driver clamping/rounding).
+inline bool ShouldTriggerLiveSwapchainRebuild(uint32_t currentActualImages, uint32_t desiredImages,
+                                              uint32_t lastRequestedImages, bool driverSettled)
+{
+    if (desiredImages == 0 || currentActualImages == 0)
+        return false;
+    if (desiredImages == currentActualImages)
+        return false;
+    if (driverSettled && desiredImages == lastRequestedImages)
+        return false;
+    return true;
 }
 
 // Resolve target SM for PTX retargeting and ELF twin substitution:
