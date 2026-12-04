@@ -6862,21 +6862,25 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
 
             ImGui::Spacing();
             bool swapchainBoost = config->FGDLSSGLinuxSwapchainBoost.value_or_default();
-            if (ImGui::Checkbox("MFG Swapchain Boost (2X-6X)##linux_sc_boost", &swapchainBoost))
+            if (ImGui::Checkbox("MFG Swapchain Boost (Live)##linux_sc_boost", &swapchainBoost))
             {
                 config->FGDLSSGLinuxSwapchainBoost = swapchainBoost;
             }
-            ShowHelpMarker("Auto-scales Vulkan swapchain images (4-7) and opaque alpha\n"
-                           "for 2X-6X MFG on Linux/Proton. Save INI and restart to apply.");
+            ShowHelpMarker("Auto-scales Vulkan swapchain images to match the active MFG multiplier\n"
+                           "(FG off/2X: 3, 3X: 4, 4X: 5, 5X: 6, 6X: 7) and rebuilds live without restarting.\n"
+                           "Click Save INI to keep your choice across launches.");
 
             uint32_t scImages = 0;
             bool scBoosted = false;
             NvApiCuModuleBridge::GetLinuxSwapchainStatus(scImages, scBoosted);
+            const int activeGen = NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames();
             if (scImages > 0)
             {
-                const bool needsRestart = (swapchainBoost != scBoosted);
-                ImGui::Text("Swapchain: %u imgs (%s)%s", scImages, scBoosted ? "boosted" : "stock",
-                            needsRestart ? " - restart" : "");
+                if (activeGen > 0)
+                    ImGui::Text("Swapchain: %u imgs (%dX %s)", scImages, activeGen + 1,
+                                scBoosted ? "boosted" : "stock");
+                else
+                    ImGui::Text("Swapchain: %u imgs (%s, FG off)", scImages, scBoosted ? "boosted" : "stock");
             }
         }
     }

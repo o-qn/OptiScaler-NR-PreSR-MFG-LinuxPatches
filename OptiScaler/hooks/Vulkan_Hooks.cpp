@@ -39,7 +39,81 @@ static std::mutex _vkPresentMutex;
 static std::mutex _vkDeviceMapMutex;
 static std::unordered_map<VkDevice, VkPhysicalDevice> _devicePhysicalDevices;
 
+struct LinuxMfgSwapchainState
+{
+    bool initialized = false;
+    uint32_t gameRequestedMinImages = 0;
+    uint32_t surfaceMinImages = 0;
+    uint32_t surfaceMaxImages = 0;
+    uint32_t lastRequestedMinImages = 0;
+    uint32_t actualImages = 0;
+    bool driverSettled = false;
+    uint32_t pendingDesiredImages = 0;
+    uint32_t pendingStableFrames = 0;
+    bool rebuildSignaled = false;
+    uint32_t cooldownFrames = 0;
+};
+
+static std::mutex _linuxMfgSwapchainMutex;
+static LinuxMfgSwapchainState _linuxMfgSwapchainState {};
+
+struct LinuxMfgSwapchainEnv
+{
+    std::string imageCountOverride;
+    bool hasImageCountOverride = false;
+    bool envDisabled = false;
+    bool forceOpaqueAlpha = false;
+};
+
+static const LinuxMfgSwapchainEnv& GetLinuxMfgSwapchainEnv()
+{
+    static const LinuxMfgSwapchainEnv env = []()
+    {
+        LinuxMfgSwapchainEnv out {};
+        char buf[32] {};
+        const DWORD len = GetEnvironmentVariableA("OPTISCALER_VK_IMAGE_COUNT", buf, sizeof(buf));
+        if (len > 0 && len < sizeof(buf))
+        {
+            out.imageCountOverride = std::string(buf, len);
+            out.hasImageCountOverride = true;
+            std::string lower = out.imageCountOverride;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            out.envDisabled = (lower == "0" || lower == "off" || lower == "false" || lower == "none");
+        }
+
+        char opaqueBuf[16] {};
+        const DWORD opaqueLen = GetEnvironmentVariableA("OPTISCALER_VK_FORCE_OPAQUE", opaqueBuf, sizeof(opaqueBuf));
+        if (opaqueLen > 0 && opaqueLen < sizeof(opaqueBuf))
+        {
+            std::string lower(opaqueBuf, opaqueLen);
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            out.forceOpaqueAlpha = (lower == "1" || lower == "true" || lower == "on" || lower == "yes");
+        }
+        return out;
+    }();
+    return env;
+}
+
+static uint32_t ComputeDesiredLinuxSwapchainImages(uint32_t gameRequestedMinImages, uint32_t surfaceMinImages,
+                                                   uint32_t surfaceMaxImages, bool& outWantBoost, int& outActiveGen)
+{
+    const auto& env = GetLinuxMfgSwapchainEnv();
+    const bool boostEnabled = Config::Instance()->FGDLSSGLinuxSwapchainBoost.value_or_default();
+    outWantBoost = !env.envDisabled && (boostEnabled || env.hasImageCountOverride);
+    outActiveGen = NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames();
+
+    if (!outWantBoost)
+        return gameRequestedMinImages;
+
+    const char* envVal = env.hasImageCountOverride ? env.imageCountOverride.c_str() : nullptr;
+    return NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(outActiveGen, gameRequestedMinImages,
+                                                                   surfaceMinImages, surfaceMaxImages, envVal);
+}
+
 PFN_vkCreateDevice o_vkCreateDevice = nullptr;
+PFN_vkDestroyDevice o_vkDestroyDevice = nullptr;
 PFN_vkCreateInstance o_vkCreateInstance = nullptr;
 PFN_vkCreateWin32SurfaceKHR o_vkCreateWin32SurfaceKHR = nullptr;
 PFN_vkQueuePresentKHR o_QueuePresentKHR = nullptr;
@@ -54,6 +128,7 @@ PFN_vkSignalSemaphore VulkanHooks::o_vkSignalSemaphore = nullptr;
 PFN_vkAntiLagUpdateAMD VulkanHooks::o_vkAntiLagUpdateAMD = nullptr;
 
 // Forward declaration
+static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator);
 static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo);
 static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                                        const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain);
@@ -313,6 +388,19 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     return result;
 }
 
+VALIDATE_HOOK(hkvkDestroyDevice, PFN_vkDestroyDevice)
+static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator)
+{
+    if (device != VK_NULL_HANDLE)
+    {
+        std::scoped_lock lock(_vkDeviceMapMutex);
+        _devicePhysicalDevices.erase(device);
+    }
+
+    if (o_vkDestroyDevice != nullptr)
+        o_vkDestroyDevice(device, pAllocator);
+}
+
 VALIDATE_HOOK(hkvkQueuePresentKHR, PFN_vkQueuePresentKHR)
 static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
@@ -350,6 +438,68 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     auto result = o_QueuePresentKHR(queue, &localPresentInfo);
+
+    // Live, multiplier-aware Linux External MFG swapchain rebuild: when the active DLSS-G
+    // multiplier changes (or the user toggles Swapchain Boost live), signal one-shot
+    // VK_ERROR_OUT_OF_DATE_KHR after presenting so vkd3d-proton recreates its internal swapchain
+    // with the right minImageCount without restarting the game.
+    if (State::Instance().isRunningOnLinux && State::Instance().externalFrameGeneration &&
+        (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+    {
+        bool triggerRebuild = false;
+        uint32_t fromImages = 0;
+        uint32_t toImages = 0;
+        int activeGen = 0;
+        {
+            std::scoped_lock lock(_linuxMfgSwapchainMutex);
+            auto& st = _linuxMfgSwapchainState;
+            if (st.initialized)
+            {
+                if (st.cooldownFrames > 0)
+                    --st.cooldownFrames;
+
+                bool wantBoost = false;
+                const uint32_t desired = ComputeDesiredLinuxSwapchainImages(
+                    st.gameRequestedMinImages, st.surfaceMinImages, st.surfaceMaxImages, wantBoost, activeGen);
+
+                if (NvApiCuModulePolicy::ShouldTriggerLiveSwapchainRebuild(st.actualImages, desired,
+                                                                           st.lastRequestedMinImages, st.driverSettled))
+                {
+                    if (desired != st.pendingDesiredImages)
+                    {
+                        st.pendingDesiredImages = desired;
+                        st.pendingStableFrames = 1;
+                        st.rebuildSignaled = false;
+                    }
+                    else
+                    {
+                        ++st.pendingStableFrames;
+                    }
+
+                    if (!st.rebuildSignaled && st.cooldownFrames == 0 && st.pendingStableFrames >= 30)
+                    {
+                        st.rebuildSignaled = true;
+                        st.cooldownFrames = 120;
+                        fromImages = st.actualImages;
+                        toImages = desired;
+                        triggerRebuild = true;
+                    }
+                }
+                else
+                {
+                    st.pendingDesiredImages = 0;
+                    st.pendingStableFrames = 0;
+                }
+            }
+        }
+
+        if (triggerRebuild)
+        {
+            LOG_INFO("hkvkQueuePresentKHR: triggering live Linux MFG swapchain rebuild ({} -> {} imgs, activeGen={})",
+                     fromImages, toImages, activeGen);
+            result = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+    }
 
     // Unsure about Vulkan Reflex fps limit and if that could be causing an issue here
     if (!State::Instance().reflexLimitsFps &&
@@ -396,6 +546,9 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         modifiedCreateInfo = true;
     }
 
+    uint32_t gameRequestedMinImages = nrCreateInfo.minImageCount;
+    bool wantBoost = false;
+    int activeGen = 0;
     if (linuxMfgSwapchainTune && !haveCapabilities)
     {
         LOG_WARN("hkvkCreateSwapchainKHR: Linux MFG swapchain capabilities unavailable (pd=0x{:X}, res={}, "
@@ -404,47 +557,30 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     }
     else if (linuxMfgSwapchainTune && haveCapabilities)
     {
-        char envBuf[32] {};
-        const DWORD envLen = GetEnvironmentVariableA("OPTISCALER_VK_IMAGE_COUNT", envBuf, sizeof(envBuf));
-        const char* envVal = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
-        const bool boostEnabled = Config::Instance()->FGDLSSGLinuxSwapchainBoost.value_or_default();
+        const uint32_t oldMinImages = nrCreateInfo.minImageCount;
+        const uint32_t newMinImages = ComputeDesiredLinuxSwapchainImages(
+            oldMinImages, capabilities.minImageCount, capabilities.maxImageCount, wantBoost, activeGen);
 
-        bool envDisabled = false;
-        if (envVal != nullptr)
+        if (wantBoost && newMinImages != oldMinImages)
         {
-            std::string s(envVal);
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            envDisabled = (s == "0" || s == "off" || s == "false" || s == "none");
+            nrCreateInfo.minImageCount = newMinImages;
+            modifiedCreateInfo = true;
+            boostActive = (newMinImages > oldMinImages);
         }
 
-        const bool wantBoost = !envDisabled && (boostEnabled || envVal != nullptr);
-        const uint32_t oldMinImages = nrCreateInfo.minImageCount;
-        const int maxFramesCfg = Config::Instance()->FGDLSSGAmpereMfgMaxFrames.value_or_default();
-        if (wantBoost)
+        // Leave compositeAlpha untouched by default; only force OPAQUE when explicitly requested via env.
+        if (wantBoost && GetLinuxMfgSwapchainEnv().forceOpaqueAlpha &&
+            (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
+            nrCreateInfo.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
         {
-            boostActive = true;
-            const uint32_t newMinImages = NvApiCuModulePolicy::ResolveLinuxMfgSwapchainImageCount(
-                maxFramesCfg, oldMinImages, capabilities.minImageCount, capabilities.maxImageCount, envVal);
-
-            if (newMinImages != oldMinImages)
-            {
-                nrCreateInfo.minImageCount = newMinImages;
-                modifiedCreateInfo = true;
-            }
-
-            if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 &&
-                nrCreateInfo.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-            {
-                nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-                modifiedCreateInfo = true;
-            }
+            nrCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+            modifiedCreateInfo = true;
         }
 
         LOG_INFO("hkvkCreateSwapchainKHR: Linux MFG swapchain boost={} minImageCount {} -> {} "
-                 "(surface {}-{}, maxFrames={}), compositeAlpha=0x{:X}, presentMode={}",
+                 "(surface {}-{}, activeGen={}), compositeAlpha=0x{:X}, presentMode={}",
                  wantBoost, oldMinImages, nrCreateInfo.minImageCount, capabilities.minImageCount,
-                 capabilities.maxImageCount, maxFramesCfg, static_cast<uint32_t>(nrCreateInfo.compositeAlpha),
+                 capabilities.maxImageCount, activeGen, static_cast<uint32_t>(nrCreateInfo.compositeAlpha),
                  static_cast<int>(nrCreateInfo.presentMode));
     }
 
@@ -467,7 +603,25 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
             if (vkGetSwapchainImagesKHR(device, *pSwapchain, &queriedCount, nullptr) == VK_SUCCESS && queriedCount > 0)
                 actualImages = queriedCount;
         }
-        NvApiCuModuleBridge::NoteLinuxSwapchainImages(actualImages, boostActive);
+
+        if (haveCapabilities)
+        {
+            std::scoped_lock lock(_linuxMfgSwapchainMutex);
+            auto& st = _linuxMfgSwapchainState;
+            st.initialized = true;
+            st.gameRequestedMinImages = gameRequestedMinImages;
+            st.surfaceMinImages = capabilities.minImageCount;
+            st.surfaceMaxImages = capabilities.maxImageCount;
+            st.lastRequestedMinImages = pCreateInfo->minImageCount;
+            st.actualImages = actualImages;
+            st.driverSettled = true;
+            st.rebuildSignaled = false;
+            st.pendingDesiredImages = 0;
+            st.pendingStableFrames = 0;
+        }
+
+        NvApiCuModuleBridge::NoteLinuxSwapchainImages(
+            actualImages, boostActive || (wantBoost && actualImages > gameRequestedMinImages));
     }
 
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
@@ -558,6 +712,14 @@ PFN_vkVoidFunction hkvkGetInstanceProcAddr(VkInstance instance, const char* pNam
         LOG_DEBUG("vkCreateDevice");
         return (PFN_vkVoidFunction) hkvkCreateDevice;
     }
+    else if (procName == std::string("vkDestroyDevice"))
+    {
+        if (o_vkDestroyDevice == nullptr)
+            o_vkDestroyDevice = (PFN_vkDestroyDevice) orgFunc;
+
+        LOG_DEBUG("vkDestroyDevice");
+        return (PFN_vkVoidFunction) hkvkDestroyDevice;
+    }
 
     auto result = VulkanSpoofing::hkvkGetInstanceProcAddr(orgFunc, pName);
     if (result != VK_NULL_HANDLE)
@@ -592,6 +754,14 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
         LOG_DEBUG("vkCreateDevice");
         return (PFN_vkVoidFunction) hkvkCreateDevice;
     }
+    else if (procName == std::string("vkDestroyDevice"))
+    {
+        if (o_vkDestroyDevice == nullptr)
+            o_vkDestroyDevice = (PFN_vkDestroyDevice) orgFunc;
+
+        LOG_DEBUG("vkDestroyDevice");
+        return (PFN_vkVoidFunction) hkvkDestroyDevice;
+    }
 
     auto result = VulkanSpoofing::hkvkGetDeviceProcAddr(orgFunc, pName);
     if (result != VK_NULL_HANDLE)
@@ -615,6 +785,7 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     FARPROC address = nullptr;
 
     o_vkCreateDevice = (PFN_vkCreateDevice) KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCreateDevice");
+    o_vkDestroyDevice = (PFN_vkDestroyDevice) KernelBaseProxy::GetProcAddress_()(vulkan1, "vkDestroyDevice");
     o_vkCreateInstance = (PFN_vkCreateInstance) KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCreateInstance");
 
     address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkGetInstanceProcAddr");
@@ -644,6 +815,9 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     if (o_vkCreateDevice != nullptr)
         DetourAttach(&(PVOID&) o_vkCreateDevice, hkvkCreateDevice);
 
+    if (o_vkDestroyDevice != nullptr)
+        DetourAttach(&(PVOID&) o_vkDestroyDevice, hkvkDestroyDevice);
+
     if (o_vkGetInstanceProcAddr != nullptr)
         DetourAttach(&(PVOID&) o_vkGetInstanceProcAddr, hkvkGetInstanceProcAddr);
 
@@ -664,6 +838,7 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     {
         LOG_ERROR("Failed to hook Vulkan, error code: {:X}", detourResult);
         o_vkCreateDevice = nullptr;
+        o_vkDestroyDevice = nullptr;
         o_vkCreateInstance = nullptr;
         o_vkGetInstanceProcAddr = nullptr;
         o_vkGetDeviceProcAddr = nullptr;
@@ -686,6 +861,9 @@ void VulkanHooks::Unhook()
     if (o_vkCreateDevice != nullptr)
         DetourDetach(&(PVOID&) o_vkCreateDevice, hkvkCreateDevice);
 
+    if (o_vkDestroyDevice != nullptr)
+        DetourDetach(&(PVOID&) o_vkDestroyDevice, hkvkDestroyDevice);
+
     if (o_vkCreateInstance != nullptr)
         DetourDetach(&(PVOID&) o_vkCreateInstance, hkvkCreateInstance);
 
@@ -705,6 +883,7 @@ void VulkanHooks::Unhook()
         o_QueuePresentKHR = nullptr;
         o_CreateSwapchainKHR = nullptr;
         o_vkCreateDevice = nullptr;
+        o_vkDestroyDevice = nullptr;
         o_vkCreateInstance = nullptr;
         o_vkGetInstanceProcAddr = nullptr;
         o_vkGetDeviceProcAddr = nullptr;
