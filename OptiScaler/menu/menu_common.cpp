@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 
 #include <dlssnr/DlssNr.h>
 #include <dlssnr/DlssNr_DriverGate.h>
@@ -2529,6 +2530,121 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
         else
             ImGui::SetWindowFontScale(menuResScale);
     }
+
+    // Compact live pipeline summary strip (at-a-glance active upscaler, preset/tier, FG, swapchain, Reflex cap)
+    {
+        auto formatPresetName = [](uint32_t preset) -> std::string
+        {
+            if (preset == 0)
+                return "Default";
+            if (preset == NV_PRESET_LATEST)
+                return "Latest";
+            if (preset >= 1 && preset <= 15)
+                return std::string("Preset ") + static_cast<char>('A' + static_cast<int>(preset) - 1);
+            return "Custom";
+        };
+
+        std::string summary = "Pipeline: ";
+        const bool featureLive =
+            (currentFeature != nullptr && currentFeature->IsInited() && !currentFeature->IsFrozen());
+        if (featureLive)
+        {
+            const auto upscalerType = currentFeature->GetUpscalerType();
+            if (upscalerType == Upscaler::DLSSD)
+            {
+                summary += "DLSS-RR";
+                if (config->DLSSDRenderPresetOverride.value_or_default())
+                {
+                    const uint32_t allPreset = config->DLSSDRenderPresetForAll.value_or_default();
+                    const bool hasPerTier = (config->DLSSDRenderPresetDLAA.value_or_default() != 0) ||
+                                            (config->DLSSDRenderPresetUltraQuality.value_or_default() != 0) ||
+                                            (config->DLSSDRenderPresetQuality.value_or_default() != 0) ||
+                                            (config->DLSSDRenderPresetBalanced.value_or_default() != 0) ||
+                                            (config->DLSSDRenderPresetPerformance.value_or_default() != 0) ||
+                                            (config->DLSSDRenderPresetUltraPerformance.value_or_default() != 0);
+                    summary +=
+                        " (" +
+                        ((allPreset == 0 && hasPerTier) ? std::string("Per-Tier") : formatPresetName(allPreset)) + ")";
+                }
+                const std::string rrMode = config->FGDLSSGAmpereMfgRrMode.value_or_default();
+                if (rrMode == "Performance")
+                    summary += " [INT8 Perf]";
+                else if (rrMode == "Precision")
+                    summary += " [INT8 Mix]";
+            }
+            else if (upscalerType == Upscaler::DLSS)
+            {
+                summary += "DLSS-SR";
+                if (config->RenderPresetOverride.value_or_default())
+                {
+                    const uint32_t allPreset = config->RenderPresetForAll.value_or_default();
+                    const bool hasPerTier = (config->RenderPresetDLAA.value_or_default() != 0) ||
+                                            (config->RenderPresetUltraQuality.value_or_default() != 0) ||
+                                            (config->RenderPresetQuality.value_or_default() != 0) ||
+                                            (config->RenderPresetBalanced.value_or_default() != 0) ||
+                                            (config->RenderPresetPerformance.value_or_default() != 0) ||
+                                            (config->RenderPresetUltraPerformance.value_or_default() != 0);
+                    summary +=
+                        " (" +
+                        ((allPreset == 0 && hasPerTier) ? std::string("Per-Tier") : formatPresetName(allPreset)) + ")";
+                }
+                const std::string srMode = config->FGDLSSGAmpereMfgSrMode.value_or_default();
+                if (srMode == "Performance")
+                    summary += " [INT8 Perf]";
+                else if (srMode == "Precision")
+                    summary += " [INT8 Prec]";
+            }
+            else
+            {
+                summary += currentFeature->Name();
+            }
+        }
+        else
+        {
+            summary += "Standby";
+        }
+
+        const int activeGen = NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames();
+        uint32_t scImages = 0;
+        bool scBoosted = false;
+        NvApiCuModuleBridge::GetLinuxSwapchainStatus(scImages, scBoosted);
+
+        const bool isExternalFg = state.externalFrameGeneration;
+        if (activeGen > 0)
+        {
+            summary += " | FG: " + std::to_string(activeGen + 1) + "X MFG";
+            if (scImages > 0)
+                summary += " (" + std::to_string(scImages) + "-img)";
+        }
+        else if (isExternalFg)
+        {
+            summary += " | FG: Off";
+            if (scImages > 0)
+                summary += " (" + std::to_string(scImages) + "-img)";
+        }
+
+        const float reflexCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
+        if (reflexCap > 0.0f)
+        {
+            const int baseInt = static_cast<int>(std::lround(reflexCap));
+            if (activeGen > 0)
+                summary += " | Reflex: " + std::to_string(baseInt) + " base (" +
+                           std::to_string(baseInt * (activeGen + 1)) + " FPS)";
+            else
+                summary += " | Reflex: " + std::to_string(baseInt) + " FPS";
+        }
+
+        const std::string toggleKey =
+            AmpereMfgLoader::ResolveToggleOfficialKey(config->FGDLSSGAmpereMfgToggleOfficialKey.value_or_default());
+        if (!toggleKey.empty())
+            summary += " | FP16 Toggle: " + toggleKey;
+
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 680.0f * menuResScale);
+        ImGui::TextColored(toneMapColor(ImVec4(0.6f, 0.92f, 1.0f, 1.0f)), "%s", summary.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Separator();
+    }
 }
 
 void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
@@ -3863,6 +3979,56 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                            "game provides HUD-less plane).\n"
                            "C: FG Lite: 30-50% faster kernel execution with lighter candidate blending.\n"
                            "Save Settings and restart to apply.");
+
+            // Live Official FP16 A/B comparison hotkey (sdli1995 0.4.3+ [Debug] ToggleOfficialKey)
+            const char* storedToggleKeys[] = { "Off", "F9", "F10", "F11", "F12", "Pause", "ScrollLock" };
+            std::string currentToggleKey =
+                AmpereMfgLoader::ResolveToggleOfficialKey(config->FGDLSSGAmpereMfgToggleOfficialKey.value_or_default());
+            std::string customToggleLabel;
+            const char* toggleKeyOptions[8] = { "Off",   "F9 (Recommended)", "F10",  "F11", "F12",
+                                                "Pause", "ScrollLock",       nullptr };
+            int toggleKeyCount = 7;
+            int toggleKeyIdx = 0;
+            if (!currentToggleKey.empty())
+            {
+                bool matched = false;
+                for (int i = 1; i < 7; ++i)
+                {
+                    if (_stricmp(currentToggleKey.c_str(), storedToggleKeys[i]) == 0)
+                    {
+                        toggleKeyIdx = i;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched)
+                {
+                    customToggleLabel = "Custom (" + currentToggleKey + ")";
+                    toggleKeyOptions[7] = customToggleLabel.c_str();
+                    toggleKeyCount = 8;
+                    toggleKeyIdx = 7;
+                }
+            }
+            if (ImGui::Combo("Live FP16 A/B Hotkey (Restart)##sm86", &toggleKeyIdx, toggleKeyOptions, toggleKeyCount))
+            {
+                if (toggleKeyIdx >= 0 && toggleKeyIdx < 7)
+                    config->FGDLSSGAmpereMfgToggleOfficialKey = std::string(storedToggleKeys[toggleKeyIdx]);
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ [Debug] ToggleOfficialKey:\n"
+                           "Once set, saved, and restarted, press this key in-game anytime to hot-switch\n"
+                           "SR & RR between accelerated INT8 and Official NVIDIA FP16 on the very next frame\n"
+                           "with zero restart (great for instant FPS/visual A/B comparison).\n"
+                           "Note: switching between Precision and Performance tiers still requires a restart.");
+
+            bool sm86DebugHud = config->FGDLSSGAmpereMfgDebugHud.value_or_default();
+            if (ImGui::Checkbox("SM86 Debug HUD - GPU ms & Cadence (Restart)##sm86", &sm86DebugHud))
+            {
+                config->FGDLSSGAmpereMfgDebugHud = sm86DebugHud;
+            }
+            ShowHelpMarker("sdli1995 0.4.3+ [Debug] DebugHud=1:\n"
+                           "Shows live Row 0 SR/RR mode & GPU ms (flips orange ORIG when FP16 toggle is active)\n"
+                           "and Row 1 DLSS-G GPU ms + [RL] [G1] [G2] [G3] cadence strip.\n"
+                           "Zero overhead when unchecked. Save Settings and restart to apply.");
 
             ImGui::TextDisabled("SR & RR INT8 Precision Tiers are under DLSS SR / RR.");
             ImGui::Spacing();

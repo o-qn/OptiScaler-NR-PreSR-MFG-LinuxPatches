@@ -25,6 +25,7 @@
 #include <nvapi/NvApiCuModuleBridge.h>
 #include <nvapi/NvApiCuModulePolicy.h>
 
+#include <cctype>
 #include <unordered_map>
 
 #include "Hook_Utils.h"
@@ -42,6 +43,8 @@ static std::unordered_map<VkDevice, VkPhysicalDevice> _devicePhysicalDevices;
 struct LinuxMfgSwapchainState
 {
     bool initialized = false;
+    VkDevice swapchainDevice = VK_NULL_HANDLE;
+    VkSwapchainKHR trackedSwapchain = VK_NULL_HANDLE;
     uint32_t gameRequestedMinImages = 0;
     uint32_t surfaceMinImages = 0;
     uint32_t surfaceMaxImages = 0;
@@ -393,8 +396,18 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
 {
     if (device != VK_NULL_HANDLE)
     {
-        std::scoped_lock lock(_vkDeviceMapMutex);
-        _devicePhysicalDevices.erase(device);
+        {
+            std::scoped_lock lock(_vkDeviceMapMutex);
+            _devicePhysicalDevices.erase(device);
+        }
+        {
+            std::scoped_lock lock(_linuxMfgSwapchainMutex);
+            if (_linuxMfgSwapchainState.swapchainDevice == device)
+            {
+                _linuxMfgSwapchainState = {};
+                NvApiCuModuleBridge::NoteLinuxSwapchainImages(0, false);
+            }
+        }
     }
 
     if (o_vkDestroyDevice != nullptr)
@@ -453,7 +466,10 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         {
             std::scoped_lock lock(_linuxMfgSwapchainMutex);
             auto& st = _linuxMfgSwapchainState;
-            if (st.initialized)
+            const bool isTrackedSwapchain = st.initialized && pPresentInfo != nullptr &&
+                                            pPresentInfo->swapchainCount > 0 && pPresentInfo->pSwapchains != nullptr &&
+                                            pPresentInfo->pSwapchains[0] == st.trackedSwapchain;
+            if (isTrackedSwapchain)
             {
                 if (st.cooldownFrames > 0)
                     --st.cooldownFrames;
@@ -594,7 +610,9 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         result = o_CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
     }
 
-    if (result == VK_SUCCESS && linuxMfgSwapchainTune && pCreateInfo != nullptr)
+    const bool isGameSizedSwapchain =
+        (pCreateInfo != nullptr && pCreateInfo->imageExtent.width >= 100 && pCreateInfo->imageExtent.height >= 100);
+    if (result == VK_SUCCESS && linuxMfgSwapchainTune && isGameSizedSwapchain)
     {
         uint32_t actualImages = pCreateInfo->minImageCount;
         if (device != VK_NULL_HANDLE && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE)
@@ -604,11 +622,13 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
                 actualImages = queriedCount;
         }
 
-        if (haveCapabilities)
+        if (haveCapabilities && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE)
         {
             std::scoped_lock lock(_linuxMfgSwapchainMutex);
             auto& st = _linuxMfgSwapchainState;
             st.initialized = true;
+            st.swapchainDevice = device;
+            st.trackedSwapchain = *pSwapchain;
             st.gameRequestedMinImages = gameRequestedMinImages;
             st.surfaceMinImages = capabilities.minImageCount;
             st.surfaceMaxImages = capabilities.maxImageCount;
