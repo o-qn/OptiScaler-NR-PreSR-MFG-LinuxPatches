@@ -5,15 +5,16 @@
 #include <sstream>
 #include <string>
 
-// Regression tests for DLSS SR & DLSSD RR preset override sections + SM86 menu organization.
+// Regression tests for compact 2-tab DLSS SR / RR preset overrides + SM86 menu organization.
 //
 // 1. SR and RR maintain independent combo state synced on menu open.
-// 2. Both DLSS Super Resolution (SR) and DLSS Ray Reconstruction (RR) sections always render on
-//    NVIDIA GPUs (with live status indicator + colocated RTX 20/30 INT8 Precision Tier dropdown).
+// 2. Both DLSS SR and DLSS RR tabs render inside a compact BeginTabBar("DlssSrRrTabs##opti") on
+//    NVIDIA GPUs (with auto-focus on active upscaler, live status, and colocated RTX 20/30 INT8 tiers).
 // 3. Apply Live triggers MARK_ALL_BACKENDS_CHANGED() only when the matching feature is active.
 // 4. Advanced DLSS RR per-tier presets guard on DLSSDRenderPresetOverride (not RenderPresetOverride).
-// 5. Rarely-touched SM86 knobs (Optimized Kernels, SR Preset Lock, Kernel Image, Router, etc.) live
-//    inside a collapsed "Advanced SM86 Settings" header so the everyday Frame Gen section stays clean.
+// 5. Everyday SM86 FG controls (Optimized Kernels, DLSS-G Mode, UI Recomposition Preset) sit above
+//    the collapsed "Advanced SM86 Settings" header; secondary/debug knobs stay inside it.
+// 6. Top live pipeline status strip + SM86 FP16 A/B hotkey & Debug HUD controls are wired.
 
 static std::string ReadFile(const char* path)
 {
@@ -40,7 +41,7 @@ static std::string Between(const std::string& text, const std::string& from, con
 
 int main()
 {
-    std::printf("DLSS SR / DLSSD RR preset & SM86 menu organization tests\n");
+    std::printf("DLSS SR / DLSSD RR compact tab & SM86 menu organization tests\n");
 
     const std::string menu = ReadFile("OptiScaler/menu/menu_common.cpp");
 
@@ -53,30 +54,28 @@ int main()
         std::printf("  [PASS] Test 1: SR and RR use independent combo state synced on menu open.\n");
     }
 
-    // Test 2: Both sections live under the NVIDIA + DLSSEnabled block with active status and colocated precision tiers.
+    // Test 2: Both SR and RR render inside the compact 2-tab bar on NVIDIA GPUs.
     {
         const std::string block =
             Between(menu, "if (config->DLSSEnabled.value_or_default() && primaryGpu.vendorId == VendorId::Nvidia)",
                     "\nnamespace\n");
 
-        assert(block.find("ImGui::SeparatorText(\"DLSS Super Resolution (SR)\");") != std::string::npos);
-        assert(block.find("ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");") != std::string::npos);
+        assert(block.find("ImGui::BeginTabBar(\"DlssSrRrTabs##opti\")") != std::string::npos);
+        assert(block.find("###dlss_sr_tab") != std::string::npos);
+        assert(block.find("###dlss_rr_tab") != std::string::npos);
         assert(
             block.find("const bool activeFeatureReady = (currentFeature != nullptr && !currentFeature->IsFrozen());") !=
             std::string::npos);
         assert(block.find("Active now - Preset applies live") != std::string::npos);
         assert(block.find("Precision Tier (Restart)##sm86_sr") != std::string::npos);
         assert(block.find("Precision Tier (Restart)##sm86_rr") != std::string::npos);
-        std::printf("  [PASS] Test 2: Both SR and RR sections render on NVIDIA GPUs with live status and SM86 "
-                    "precision tiers.\n");
+        std::printf("  [PASS] Test 2: Both SR and RR render in a compact 2-tab bar with live status and SM86 tiers.\n");
     }
 
     // Test 3: Apply Live triggers MARK_ALL_BACKENDS_CHANGED() only when the matching feature is active.
     {
-        const std::string srSection = Between(menu, "ImGui::SeparatorText(\"DLSS Super Resolution (SR)\");",
-                                              "ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");");
-        const std::string rrSection =
-            Between(menu, "ImGui::SeparatorText(\"DLSS Ray Reconstruction (RR)\");", "\nnamespace\n");
+        const std::string srSection = Between(menu, "###dlss_sr_tab", "###dlss_rr_tab");
+        const std::string rrSection = Between(menu, "###dlss_rr_tab", "\nnamespace\n");
 
         assert(srSection.find("ImGui::Button(\"Apply Live##dlss_sr\")") != std::string::npos);
         assert(srSection.find("if (activeIsDlssSr)") != std::string::npos);
@@ -100,19 +99,23 @@ int main()
         std::printf("  [PASS] Test 4: Advanced DLSS RR controls check DLSSDRenderPresetOverride.\n");
     }
 
-    // Test 5: Advanced SM86 knobs live inside a collapsed header, keeping everyday FG controls uncluttered.
+    // Test 5: Core FG knobs (Optimized Kernels, DLSS-G Mode, UI Recomposition Preset) stay above Advanced SM86
+    // Settings.
     {
         const std::string fgSection =
-            Between(menu, "DLSS-G Mode (Restart)##sm86", "MarkMenuSection(\"FG: DLSS MFG unlocker\");");
+            Between(menu, "Optimized Kernels##sm86", "MarkMenuSection(\"FG: DLSS MFG unlocker\");");
         const size_t advPos = fgSection.find("ScopedCollapsingHeader(\"Advanced SM86 Settings\")");
         assert(advPos != std::string::npos);
+        assert(fgSection.find("DLSS-G Mode (Restart)##sm86") < advPos);
         assert(fgSection.find("UI Recomposition Preset##sm86") < advPos);
-        assert(fgSection.find("Optimized Kernels##sm86") > advPos);
+        assert(fgSection.find("Live FP16 A/B Hotkey (Restart)##sm86") > advPos);
+        assert(fgSection.find("SM86 Debug HUD - GPU ms & Cadence (Restart)##sm86") > advPos);
         assert(fgSection.find("SR Preset Lock (SM86)##sm86") > advPos);
         assert(fgSection.find("Kernel Image##sm86") > advPos);
         assert(fgSection.find("Router Architecture##sm86") > advPos);
         assert(fgSection.find("Mod Logging Level##sm86") > advPos);
-        std::printf("  [PASS] Test 5: Rarely-touched SM86 knobs are grouped inside Advanced SM86 Settings.\n");
+        std::printf(
+            "  [PASS] Test 5: Core SM86 FG knobs (incl. Optimized Kernels) sit above Advanced SM86 Settings.\n");
     }
 
     // Test 6: Top live pipeline status strip + SM86 Live FP16 A/B Hotkey & Debug HUD controls exist.
