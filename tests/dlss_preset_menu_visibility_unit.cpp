@@ -115,6 +115,20 @@ int main()
         std::printf("  [PASS] Test 5: Rarely-touched SM86 knobs are grouped inside Advanced SM86 Settings.\n");
     }
 
+    // Test 6: Top live pipeline status strip + SM86 Live FP16 A/B Hotkey & Debug HUD controls exist.
+    {
+        const std::string header = Between(menu, "void MenuCommon::RenderMainMenuHeaderMessages(",
+                                           "void MenuCommon::RenderActiveUpscalerSettings(");
+        assert(header.find("std::string summary = \"Pipeline: \";") != std::string::npos);
+        assert(header.find("ImGui::PushTextWrapPos(") != std::string::npos);
+        assert(header.find("NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames()") != std::string::npos);
+        assert(header.find("NvApiCuModuleBridge::GetLinuxSwapchainStatus(") != std::string::npos);
+
+        assert(menu.find("Live FP16 A/B Hotkey (Restart)##sm86") != std::string::npos);
+        assert(menu.find("SM86 Debug HUD - GPU ms & Cadence (Restart)##sm86") != std::string::npos);
+        std::printf("  [PASS] Test 6: Top live pipeline strip and SM86 FP16 A/B hotkey / Debug HUD controls wired.\n");
+    }
+
     std::printf("ALL DLSS PRESET & SM86 MENU ORGANIZATION TESTS PASSED!\n");
     return 0;
 }

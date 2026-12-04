@@ -411,6 +411,40 @@ int main()
         std::printf("  [PASS] Case 17: sdli1995 0.4.3 SR/RR/DLSS-G precision tiers and presets verified\n");
     }
 
+    // Test 18: sdli1995 0.4.3 [Debug] DebugHud & ToggleOfficialKey validation and emission
+    {
+        assert(ResolveToggleOfficialKey("") == "");
+        assert(ResolveToggleOfficialKey("Off") == "");
+        assert(ResolveToggleOfficialKey("none") == "");
+        assert(ResolveToggleOfficialKey("0") == "");
+        assert(ResolveToggleOfficialKey("F9") == "F9");
+        assert(ResolveToggleOfficialKey("  F10 ") == "F10");
+        assert(ResolveToggleOfficialKey("Pause") == "Pause");
+        // Reject INI injection / invalid whitespace/control chars
+        assert(ResolveToggleOfficialKey("F9\nDebugHud=1") == "");
+        assert(ResolveToggleOfficialKey("F9=1") == "");
+        assert(ResolveToggleOfficialKey("[Bad]") == "");
+
+        // Default off: [Debug] section omitted completely (zero overhead)
+        std::string iniNoDebug = FormatIniContent030(3, 1, "Auto", "PTX", 0, "SM86", 1, "Auto", false, 0.0f, false,
+                                                     false, 0x170, "Quality", "Off", "Auto", "Off", false, "Off");
+        assert(iniNoDebug.find("[Debug]") == std::string::npos);
+
+        // Hotkey only
+        std::string iniKeyOnly =
+            FormatIniContent030(3, 1, "Auto", "PTX", 0, "SM86", 1, "Auto", false, 0.0f, false, false, 0x170, "Quality",
+                                "Performance", "Auto", "Performance", false, "F9");
+        assert(iniKeyOnly.find("\n[Debug]\nToggleOfficialKey=F9\n") != std::string::npos);
+        assert(iniKeyOnly.find("DebugHud=1") == std::string::npos);
+
+        // Both DebugHud and ToggleOfficialKey
+        std::string iniBoth = FormatIniContent030(3, 1, "Auto", "PTX", 0, "SM86", 1, "Auto", false, 0.0f, false, false,
+                                                  0x170, "Quality", "Performance", "Auto", "Performance", true, "F9");
+        assert(iniBoth.find("\n[Debug]\nDebugHud=1\nToggleOfficialKey=F9\n") != std::string::npos);
+
+        std::printf("  [PASS] Case 18: sdli1995 0.4.3 [Debug] DebugHud and ToggleOfficialKey verified\n");
+    }
+
     std::printf("=== All DLSSG SM86 0.3.x / 0.4.x INI & Configuration Unit Tests PASSED! ===\n");
     return 0;
 }
