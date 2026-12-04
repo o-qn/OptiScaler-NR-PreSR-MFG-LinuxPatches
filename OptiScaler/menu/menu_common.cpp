@@ -3182,7 +3182,7 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
     }
 
     // DLSS SR & DLSSD RR Preset Overrides + RTX 20/30 INT8 Precision Tiers
-    // Always visible on NVIDIA GPUs, even in menus or while the other upscaler is active.
+    // Compact 2-tab bar: keeps both SR and RR 1 click away (even in menus) without bloating the left column.
     if (config->DLSSEnabled.value_or_default() && primaryGpu.vendorId == VendorId::Nvidia)
     {
         const bool activeFeatureReady = (currentFeature != nullptr && !currentFeature->IsFrozen());
@@ -3193,193 +3193,211 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                                             (!isAdaOrBlackwell && (config->FGDLSSGMfgUnlock.value_or_default() ||
                                                                    config->FGDLSSGAmpereMfgUnlock.value_or_default()));
 
-        // DLSS Super Resolution Settings -----------------
+        // Auto-select the active tab once whenever the game switches between SR and RR
+        static int s_lastActiveDlssTab = 0; // 0 = none, 1 = SR, 2 = RR
+        const int currentActiveDlssTab = activeIsDlssd ? 2 : (activeIsDlssSr ? 1 : 0);
+        ImGuiTabItemFlags srTabFlags = 0;
+        ImGuiTabItemFlags rrTabFlags = 0;
+        if (currentActiveDlssTab != 0 && currentActiveDlssTab != s_lastActiveDlssTab)
         {
-            ImGui::SeparatorText("DLSS Super Resolution (SR)");
-
-            if (activeIsDlssSr)
-                ImGui::TextColored(toneMapColor(ImVec4(0.35f, 0.9f, 0.45f, 1.f)), "Active now - Preset applies live");
-            else if (activeIsDlssd)
-                ImGui::TextDisabled("Inactive - Ray Reconstruction is active");
-            else
-                ImGui::TextDisabled("Standby - Preset queues until gameplay starts");
-
-            const bool srOverridden = state.dlssPresetsOverriddenExternally;
-            if (srOverridden)
-            {
-                ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
-                ShowHelpMarker("This usually happens due to using tools\n"
-                               "such as Nvidia App or Nvidia Inspector");
-                ImGui::Spacing();
-            }
-
-            if (bool pOverride = config->RenderPresetOverride.value_or_default();
-                ImGui::Checkbox("Preset Override (Live)##dlss_sr", &pOverride))
-                config->RenderPresetOverride = pOverride;
-
-            ShowHelpMarker("Override DLSS Super Resolution preset (A-M, including J/K/L/M).\n"
-                           "Click Apply Live for an instant update when DLSS SR is active.\n"
-                           "Click Save INI to keep across restarts.");
-
-            ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default());
-            ImGui::PushItemWidth(135.0f * menuResScale);
-            AddDLSSRenderPreset("Preset##dlss_sr", &comboSrPreset);
-            ImGui::PopItemWidth();
-            ImGui::EndDisabled();
-
-            ImGui::SameLine(0.0f, 6.0f);
-
-            if (ImGui::Button("Apply Live##dlss_sr"))
-            {
-                LOG_DEBUG("Applying DLSS SR preset override changes, preset index: {}",
-                          comboSrPreset.value_or_default());
-                config->RenderPresetForAll = comboSrPreset.value_or_default();
-                if (activeIsDlssSr)
-                {
-                    state.newBackend = currentBackend;
-                    MARK_ALL_BACKENDS_CHANGED();
-                }
-            }
-
-            if (showSm86PrecisionTiers)
-            {
-                const char* srModeOptions[] = { "Default (FP16)", "Precision (INT8)", "Performance (2:4 Sparse)" };
-                std::string currentSrMode = config->FGDLSSGAmpereMfgSrMode.value_or_default();
-                int srModeIdx = (currentSrMode == "Precision") ? 1 : (currentSrMode == "Performance") ? 2 : 0;
-                ImGui::PushItemWidth(175.0f * menuResScale);
-                if (ImGui::Combo("Precision Tier (Restart)##sm86_sr", &srModeIdx, srModeOptions, 3))
-                {
-                    const char* storedSrModes[] = { "Off", "Precision", "Performance" };
-                    config->FGDLSSGAmpereMfgSrMode = std::string(storedSrModes[srModeIdx]);
-                }
-                ImGui::PopItemWidth();
-                ShowHelpMarker("RTX 20/30 INT8 Super Resolution acceleration (dlssg_sm86 v0.4.3+):\n"
-                               "Default (FP16): Native NVIDIA SR.\n"
-                               "Precision (INT8): Dense INT8 (~1.2-1.4x faster pass).\n"
-                               "Performance (2:4 Sparse): INT8 + 2:4 hardware sparsity (~1.6-1.8x faster pass).\n"
-                               "Requires Save INI and a game restart.");
-            }
-
-            ImGui::Spacing();
-
-            if (auto ch = ScopedCollapsingHeader("Advanced DLSS SR Settings"); ch.IsHeaderOpen())
-            {
-                ScopedIndent indent {};
-                ImGui::Spacing();
-
-                bool appIdOverride = config->UseGenericAppIdWithDlss.value_or_default();
-                if (ImGui::Checkbox("Use Generic App Id with DLSS", &appIdOverride))
-                    config->UseGenericAppIdWithDlss = appIdOverride;
-
-                ShowHelpMarker("Use generic appid with NGX\n"
-                               "Fixes OptiScaler preset override not working with certain games\n"
-                               "Requires a game restart");
-
-                ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() || srOverridden);
-                ImGui::Spacing();
-                ImGui::PushItemWidth(135.0f * menuResScale);
-                AddDLSSRenderPreset("DLAA Preset##dlss_sr", &config->RenderPresetDLAA);
-                AddDLSSRenderPreset("UltraQ Preset##dlss_sr", &config->RenderPresetUltraQuality);
-                AddDLSSRenderPreset("Quality Preset##dlss_sr", &config->RenderPresetQuality);
-                AddDLSSRenderPreset("Balanced Preset##dlss_sr", &config->RenderPresetBalanced);
-                AddDLSSRenderPreset("Perf Preset##dlss_sr", &config->RenderPresetPerformance);
-                AddDLSSRenderPreset("UltraP Preset##dlss_sr", &config->RenderPresetUltraPerformance);
-                ImGui::PopItemWidth();
-                ImGui::EndDisabled();
-
-                ImGui::Spacing();
-                ImGui::Spacing();
-            }
+            if (currentActiveDlssTab == 1)
+                srTabFlags |= ImGuiTabItemFlags_SetSelected;
+            else if (currentActiveDlssTab == 2)
+                rrTabFlags |= ImGuiTabItemFlags_SetSelected;
+            s_lastActiveDlssTab = currentActiveDlssTab;
         }
 
-        // DLSSD Ray Reconstruction Settings -----------------
+        ImGui::SeparatorText("DLSS Settings (SR / RR)");
+
+        if (ImGui::BeginTabBar("DlssSrRrTabs##opti"))
         {
-            ImGui::SeparatorText("DLSS Ray Reconstruction (RR)");
-
-            if (activeIsDlssd)
-                ImGui::TextColored(toneMapColor(ImVec4(0.35f, 0.9f, 0.45f, 1.f)), "Active now - Preset applies live");
-            else if (activeIsDlssSr)
-                ImGui::TextDisabled("Inactive - Standard DLSS SR is active");
-            else
-                ImGui::TextDisabled("Standby - Preset queues until gameplay starts");
-
-            const bool rrOverridden = state.dlssdPresetsOverriddenExternally;
-            if (rrOverridden)
+            const char* srTabLabel = activeIsDlssSr ? "DLSS SR [Active]###dlss_sr_tab" : "DLSS SR###dlss_sr_tab";
+            if (ImGui::BeginTabItem(srTabLabel, nullptr, srTabFlags))
             {
-                ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
-                ShowHelpMarker("This usually happens due to using tools\n"
-                               "such as Nvidia App or Nvidia Inspector");
-                ImGui::Spacing();
-            }
+                if (activeIsDlssSr)
+                    ImGui::TextColored(toneMapColor(ImVec4(0.35f, 0.9f, 0.45f, 1.f)),
+                                       "Active now - Preset applies live");
+                else if (activeIsDlssd)
+                    ImGui::TextDisabled("Inactive - Ray Reconstruction is active");
+                else
+                    ImGui::TextDisabled("Standby - Preset queues until gameplay starts");
 
-            if (bool pOverride = config->DLSSDRenderPresetOverride.value_or_default();
-                ImGui::Checkbox("Preset Override (Live)##dlss_rr", &pOverride))
-                config->DLSSDRenderPresetOverride = pOverride;
-
-            ShowHelpMarker("Override DLSS Ray Reconstruction preset (A-F / Latest).\n"
-                           "Click Apply Live for an instant update when Ray Reconstruction is active.\n"
-                           "Click Save INI to keep across restarts.");
-
-            ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default());
-            ImGui::PushItemWidth(135.0f * menuResScale);
-            AddDLSSDRenderPreset("Preset##dlss_rr", &comboRrPreset);
-            ImGui::PopItemWidth();
-            ImGui::EndDisabled();
-
-            ImGui::SameLine(0.0f, 6.0f);
-
-            if (ImGui::Button("Apply Live##dlss_rr"))
-            {
-                LOG_DEBUG("Applying DLSSD RR preset override changes, preset index: {}",
-                          comboRrPreset.value_or_default());
-                config->DLSSDRenderPresetForAll = comboRrPreset.value_or_default();
-                if (activeIsDlssd)
+                const bool srOverridden = state.dlssPresetsOverriddenExternally;
+                if (srOverridden)
                 {
-                    state.newBackend = Upscaler::DLSSD;
-                    MARK_ALL_BACKENDS_CHANGED();
+                    ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
+                    ShowHelpMarker("This usually happens due to using tools\n"
+                                   "such as Nvidia App or Nvidia Inspector");
                 }
-            }
 
-            if (showSm86PrecisionTiers)
-            {
-                const char* rrModeOptions[] = { "Default (FP16)", "Precision (Mixed INT8)", "Performance (Fast INT8)" };
-                std::string currentRrMode = config->FGDLSSGAmpereMfgRrMode.value_or_default();
-                int rrModeIdx = (currentRrMode == "Precision") ? 1 : (currentRrMode == "Performance") ? 2 : 0;
-                ImGui::PushItemWidth(175.0f * menuResScale);
-                if (ImGui::Combo("Precision Tier (Restart)##sm86_rr", &rrModeIdx, rrModeOptions, 3))
-                {
-                    const char* storedRrModes[] = { "Off", "Precision", "Performance" };
-                    config->FGDLSSGAmpereMfgRrMode = std::string(storedRrModes[rrModeIdx]);
-                }
-                ImGui::PopItemWidth();
-                ShowHelpMarker("RTX 20/30 INT8 Ray Reconstruction acceleration (dlssg_sm86 v0.4.3+):\n"
-                               "Default (FP16): Native NVIDIA Ray Reconstruction.\n"
-                               "Precision (Mixed INT8): Near-lossless INT8 (~1.35x faster RR pass).\n"
-                               "Performance (Fast INT8): Fastest zero-flicker INT8 (~1.42x faster, ~+15% PT FPS).\n"
-                               "Requires Save INI and a game restart.");
-            }
+                if (bool pOverride = config->RenderPresetOverride.value_or_default();
+                    ImGui::Checkbox("Preset Override (Live)##dlss_sr", &pOverride))
+                    config->RenderPresetOverride = pOverride;
 
-            ImGui::Spacing();
+                ShowHelpMarker("Override DLSS Super Resolution preset (A-M, including J/K/L/M).\n"
+                               "Click Apply Live for an instant update when DLSS SR is active.\n"
+                               "Click Save INI to keep across restarts.");
 
-            if (auto ch = ScopedCollapsingHeader("Advanced DLSS RR Settings"); ch.IsHeaderOpen())
-            {
-                ScopedIndent indent {};
-                ImGui::Spacing();
-
-                ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() || rrOverridden);
+                ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default());
                 ImGui::PushItemWidth(135.0f * menuResScale);
-                AddDLSSDRenderPreset("DLAA Preset##dlss_rr", &config->DLSSDRenderPresetDLAA);
-                AddDLSSDRenderPreset("UltraQ Preset##dlss_rr", &config->DLSSDRenderPresetUltraQuality);
-                AddDLSSDRenderPreset("Quality Preset##dlss_rr", &config->DLSSDRenderPresetQuality);
-                AddDLSSDRenderPreset("Balanced Preset##dlss_rr", &config->DLSSDRenderPresetBalanced);
-                AddDLSSDRenderPreset("Perf Preset##dlss_rr", &config->DLSSDRenderPresetPerformance);
-                AddDLSSDRenderPreset("UltraP Preset##dlss_rr", &config->DLSSDRenderPresetUltraPerformance);
+                AddDLSSRenderPreset("Preset##dlss_sr", &comboSrPreset);
                 ImGui::PopItemWidth();
                 ImGui::EndDisabled();
 
-                ImGui::Spacing();
-                ImGui::Spacing();
+                ImGui::SameLine(0.0f, 6.0f);
+
+                if (ImGui::Button("Apply Live##dlss_sr"))
+                {
+                    LOG_DEBUG("Applying DLSS SR preset override changes, preset index: {}",
+                              comboSrPreset.value_or_default());
+                    config->RenderPresetForAll = comboSrPreset.value_or_default();
+                    if (activeIsDlssSr)
+                    {
+                        state.newBackend = currentBackend;
+                        MARK_ALL_BACKENDS_CHANGED();
+                    }
+                }
+
+                if (showSm86PrecisionTiers)
+                {
+                    const char* srModeOptions[] = { "Default (FP16)", "Precision (INT8)", "Performance (2:4 Sparse)" };
+                    std::string currentSrMode = config->FGDLSSGAmpereMfgSrMode.value_or_default();
+                    int srModeIdx = (currentSrMode == "Precision") ? 1 : (currentSrMode == "Performance") ? 2 : 0;
+                    ImGui::PushItemWidth(175.0f * menuResScale);
+                    if (ImGui::Combo("Precision Tier (Restart)##sm86_sr", &srModeIdx, srModeOptions, 3))
+                    {
+                        const char* storedSrModes[] = { "Off", "Precision", "Performance" };
+                        config->FGDLSSGAmpereMfgSrMode = std::string(storedSrModes[srModeIdx]);
+                    }
+                    ImGui::PopItemWidth();
+                    ShowHelpMarker("RTX 20/30 INT8 Super Resolution acceleration (dlssg_sm86 v0.4.3+):\n"
+                                   "Default (FP16): Native NVIDIA SR.\n"
+                                   "Precision (INT8): Dense INT8 (~1.2-1.4x faster pass).\n"
+                                   "Performance (2:4 Sparse): INT8 + 2:4 hardware sparsity (~1.6-1.8x faster pass).\n"
+                                   "Requires Save INI and a game restart.");
+                }
+
+                if (auto ch = ScopedCollapsingHeader("Advanced DLSS SR Settings"); ch.IsHeaderOpen())
+                {
+                    ScopedIndent indent {};
+                    ImGui::Spacing();
+
+                    bool appIdOverride = config->UseGenericAppIdWithDlss.value_or_default();
+                    if (ImGui::Checkbox("Use Generic App Id with DLSS", &appIdOverride))
+                        config->UseGenericAppIdWithDlss = appIdOverride;
+
+                    ShowHelpMarker("Use generic appid with NGX\n"
+                                   "Fixes OptiScaler preset override not working with certain games\n"
+                                   "Requires a game restart");
+
+                    ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() || srOverridden);
+                    ImGui::Spacing();
+                    ImGui::PushItemWidth(135.0f * menuResScale);
+                    AddDLSSRenderPreset("DLAA Preset##dlss_sr", &config->RenderPresetDLAA);
+                    AddDLSSRenderPreset("UltraQ Preset##dlss_sr", &config->RenderPresetUltraQuality);
+                    AddDLSSRenderPreset("Quality Preset##dlss_sr", &config->RenderPresetQuality);
+                    AddDLSSRenderPreset("Balanced Preset##dlss_sr", &config->RenderPresetBalanced);
+                    AddDLSSRenderPreset("Perf Preset##dlss_sr", &config->RenderPresetPerformance);
+                    AddDLSSRenderPreset("UltraP Preset##dlss_sr", &config->RenderPresetUltraPerformance);
+                    ImGui::PopItemWidth();
+                    ImGui::EndDisabled();
+
+                    ImGui::Spacing();
+                }
+
+                ImGui::EndTabItem();
             }
+
+            const char* rrTabLabel = activeIsDlssd ? "DLSS RR [Active]###dlss_rr_tab" : "DLSS RR###dlss_rr_tab";
+            if (ImGui::BeginTabItem(rrTabLabel, nullptr, rrTabFlags))
+            {
+                if (activeIsDlssd)
+                    ImGui::TextColored(toneMapColor(ImVec4(0.35f, 0.9f, 0.45f, 1.f)),
+                                       "Active now - Preset applies live");
+                else if (activeIsDlssSr)
+                    ImGui::TextDisabled("Inactive - Standard DLSS SR is active");
+                else
+                    ImGui::TextDisabled("Standby - Preset queues until gameplay starts");
+
+                const bool rrOverridden = state.dlssdPresetsOverriddenExternally;
+                if (rrOverridden)
+                {
+                    ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f)), "Presets are overridden externally");
+                    ShowHelpMarker("This usually happens due to using tools\n"
+                                   "such as Nvidia App or Nvidia Inspector");
+                }
+
+                if (bool pOverride = config->DLSSDRenderPresetOverride.value_or_default();
+                    ImGui::Checkbox("Preset Override (Live)##dlss_rr", &pOverride))
+                    config->DLSSDRenderPresetOverride = pOverride;
+
+                ShowHelpMarker("Override DLSS Ray Reconstruction preset (A-F / Latest).\n"
+                               "Click Apply Live for an instant update when Ray Reconstruction is active.\n"
+                               "Click Save INI to keep across restarts.");
+
+                ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default());
+                ImGui::PushItemWidth(135.0f * menuResScale);
+                AddDLSSDRenderPreset("Preset##dlss_rr", &comboRrPreset);
+                ImGui::PopItemWidth();
+                ImGui::EndDisabled();
+
+                ImGui::SameLine(0.0f, 6.0f);
+
+                if (ImGui::Button("Apply Live##dlss_rr"))
+                {
+                    LOG_DEBUG("Applying DLSSD RR preset override changes, preset index: {}",
+                              comboRrPreset.value_or_default());
+                    config->DLSSDRenderPresetForAll = comboRrPreset.value_or_default();
+                    if (activeIsDlssd)
+                    {
+                        state.newBackend = Upscaler::DLSSD;
+                        MARK_ALL_BACKENDS_CHANGED();
+                    }
+                }
+
+                if (showSm86PrecisionTiers)
+                {
+                    const char* rrModeOptions[] = { "Default (FP16)", "Precision (Mixed INT8)",
+                                                    "Performance (Fast INT8)" };
+                    std::string currentRrMode = config->FGDLSSGAmpereMfgRrMode.value_or_default();
+                    int rrModeIdx = (currentRrMode == "Precision") ? 1 : (currentRrMode == "Performance") ? 2 : 0;
+                    ImGui::PushItemWidth(175.0f * menuResScale);
+                    if (ImGui::Combo("Precision Tier (Restart)##sm86_rr", &rrModeIdx, rrModeOptions, 3))
+                    {
+                        const char* storedRrModes[] = { "Off", "Precision", "Performance" };
+                        config->FGDLSSGAmpereMfgRrMode = std::string(storedRrModes[rrModeIdx]);
+                    }
+                    ImGui::PopItemWidth();
+                    ShowHelpMarker("RTX 20/30 INT8 Ray Reconstruction acceleration (dlssg_sm86 v0.4.3+):\n"
+                                   "Default (FP16): Native NVIDIA Ray Reconstruction.\n"
+                                   "Precision (Mixed INT8): Near-lossless INT8 (~1.35x faster RR pass).\n"
+                                   "Performance (Fast INT8): Fastest zero-flicker INT8 (~1.42x faster, ~+15% PT FPS).\n"
+                                   "Requires Save INI and a game restart.");
+                }
+
+                if (auto ch = ScopedCollapsingHeader("Advanced DLSS RR Settings"); ch.IsHeaderOpen())
+                {
+                    ScopedIndent indent {};
+                    ImGui::Spacing();
+
+                    ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() || rrOverridden);
+                    ImGui::PushItemWidth(135.0f * menuResScale);
+                    AddDLSSDRenderPreset("DLAA Preset##dlss_rr", &config->DLSSDRenderPresetDLAA);
+                    AddDLSSDRenderPreset("UltraQ Preset##dlss_rr", &config->DLSSDRenderPresetUltraQuality);
+                    AddDLSSDRenderPreset("Quality Preset##dlss_rr", &config->DLSSDRenderPresetQuality);
+                    AddDLSSDRenderPreset("Balanced Preset##dlss_rr", &config->DLSSDRenderPresetBalanced);
+                    AddDLSSDRenderPreset("Perf Preset##dlss_rr", &config->DLSSDRenderPresetPerformance);
+                    AddDLSSDRenderPreset("UltraP Preset##dlss_rr", &config->DLSSDRenderPresetUltraPerformance);
+                    ImGui::PopItemWidth();
+                    ImGui::EndDisabled();
+
+                    ImGui::Spacing();
+                }
+
+                ImGui::EndTabItem();
+            }
+
+            ImGui::EndTabBar();
         }
     }
 }
@@ -3942,6 +3960,27 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                     "Notice: Ceiling set to 2X. In-game 2x/3x multiplier menus will be hidden by the game engine.");
             }
 
+            // Optimized Kernels combo (0.3.2+)
+            const char* optimizedTiers[] = { "0 - Stock (Original numerics, no acceleration)",
+                                             "1 - Bit-identical (Recommended default, 19-32% faster)",
+                                             "2 - Fast lossy (310.9 only, >50 dB PSNR)",
+                                             "3 - Fastest lossy (Maximum performance)" };
+            int optimized = config->FGDLSSGAmpereMfgOptimized.value_or(1);
+            if (optimized < 0 || optimized > 3)
+                optimized = 1;
+
+            if (ImGui::Combo("Optimized Kernels##sm86", &optimized, optimizedTiers, 4))
+                config->FGDLSSGAmpereMfgOptimized = optimized;
+            ShowHelpMarker(
+                "Optimization consistency tier for generated frames:\n"
+                "0 - Stock: Original stock numerics, no kernel acceleration (conservative).\n"
+                "1 - Bit-identical: Recommended default. Fastest kernel pipeline with 0 dB deviation (~19-32% GPU "
+                "latency reduction).\n"
+                "2 - Fast lossy: Faster image-processing kernels with PSNR > 50 dB against stock output (310.9 "
+                "runtime only).\n"
+                "3 - Fastest lossy: All lossy accelerations enabled, including texture-unit bilinear sampling.\n"
+                "Save Settings and restart to apply.");
+
             // DLSS-G Mode combo (sdli1995 0.4.3+)
             const char* dlssgModeOptions[] = { "Quality (Default)", "Performance (INT8 Sparse)" };
             std::string currentDlssgMode = config->FGDLSSGAmpereMfgDlssgMode.value_or_default();
@@ -3980,84 +4019,61 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                            "C: FG Lite: 30-50% faster kernel execution with lighter candidate blending.\n"
                            "Save Settings and restart to apply.");
 
-            // Live Official FP16 A/B comparison hotkey (sdli1995 0.4.3+ [Debug] ToggleOfficialKey)
-            const char* storedToggleKeys[] = { "Off", "F9", "F10", "F11", "F12", "Pause", "ScrollLock" };
-            std::string currentToggleKey =
-                AmpereMfgLoader::ResolveToggleOfficialKey(config->FGDLSSGAmpereMfgToggleOfficialKey.value_or_default());
-            std::string customToggleLabel;
-            const char* toggleKeyOptions[8] = { "Off",   "F9 (Recommended)", "F10",  "F11", "F12",
-                                                "Pause", "ScrollLock",       nullptr };
-            int toggleKeyCount = 7;
-            int toggleKeyIdx = 0;
-            if (!currentToggleKey.empty())
-            {
-                bool matched = false;
-                for (int i = 1; i < 7; ++i)
-                {
-                    if (_stricmp(currentToggleKey.c_str(), storedToggleKeys[i]) == 0)
-                    {
-                        toggleKeyIdx = i;
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched)
-                {
-                    customToggleLabel = "Custom (" + currentToggleKey + ")";
-                    toggleKeyOptions[7] = customToggleLabel.c_str();
-                    toggleKeyCount = 8;
-                    toggleKeyIdx = 7;
-                }
-            }
-            if (ImGui::Combo("Live FP16 A/B Hotkey (Restart)##sm86", &toggleKeyIdx, toggleKeyOptions, toggleKeyCount))
-            {
-                if (toggleKeyIdx >= 0 && toggleKeyIdx < 7)
-                    config->FGDLSSGAmpereMfgToggleOfficialKey = std::string(storedToggleKeys[toggleKeyIdx]);
-            }
-            ShowHelpMarker("sdli1995 0.4.3+ [Debug] ToggleOfficialKey:\n"
-                           "Once set, saved, and restarted, press this key in-game anytime to hot-switch\n"
-                           "SR & RR between accelerated INT8 and Official NVIDIA FP16 on the very next frame\n"
-                           "with zero restart (great for instant FPS/visual A/B comparison).\n"
-                           "Note: switching between Precision and Performance tiers still requires a restart.");
-
-            bool sm86DebugHud = config->FGDLSSGAmpereMfgDebugHud.value_or_default();
-            if (ImGui::Checkbox("SM86 Debug HUD - GPU ms & Cadence (Restart)##sm86", &sm86DebugHud))
-            {
-                config->FGDLSSGAmpereMfgDebugHud = sm86DebugHud;
-            }
-            ShowHelpMarker("sdli1995 0.4.3+ [Debug] DebugHud=1:\n"
-                           "Shows live Row 0 SR/RR mode & GPU ms (flips orange ORIG when FP16 toggle is active)\n"
-                           "and Row 1 DLSS-G GPU ms + [RL] [G1] [G2] [G3] cadence strip.\n"
-                           "Zero overhead when unchecked. Save Settings and restart to apply.");
-
-            ImGui::TextDisabled("SR & RR INT8 Precision Tiers are under DLSS SR / RR.");
-            ImGui::Spacing();
-
             if (auto sm86Adv = ScopedCollapsingHeader("Advanced SM86 Settings"); sm86Adv.IsHeaderOpen())
             {
                 ScopedIndent sm86AdvIndent {};
                 ImGui::Spacing();
 
-                // Optimized Kernels combo (0.3.2)
-                const char* optimizedTiers[] = { "0 - Stock (Original numerics, no acceleration)",
-                                                 "1 - Bit-identical (Recommended default, 19-32% faster)",
-                                                 "2 - Fast lossy (310.9 only, >50 dB PSNR)",
-                                                 "3 - Fastest lossy (Maximum performance)" };
-                int optimized = config->FGDLSSGAmpereMfgOptimized.value_or(1);
-                if (optimized < 0 || optimized > 3)
-                    optimized = 1;
+                // Live Official FP16 A/B comparison hotkey (sdli1995 0.4.3+ [Debug] ToggleOfficialKey)
+                const char* storedToggleKeys[] = { "Off", "F9", "F10", "F11", "F12", "Pause", "ScrollLock" };
+                std::string currentToggleKey = AmpereMfgLoader::ResolveToggleOfficialKey(
+                    config->FGDLSSGAmpereMfgToggleOfficialKey.value_or_default());
+                std::string customToggleLabel;
+                const char* toggleKeyOptions[8] = { "Off",   "F9 (Recommended)", "F10",  "F11", "F12",
+                                                    "Pause", "ScrollLock",       nullptr };
+                int toggleKeyCount = 7;
+                int toggleKeyIdx = 0;
+                if (!currentToggleKey.empty())
+                {
+                    bool matched = false;
+                    for (int i = 1; i < 7; ++i)
+                    {
+                        if (_stricmp(currentToggleKey.c_str(), storedToggleKeys[i]) == 0)
+                        {
+                            toggleKeyIdx = i;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched)
+                    {
+                        customToggleLabel = "Custom (" + currentToggleKey + ")";
+                        toggleKeyOptions[7] = customToggleLabel.c_str();
+                        toggleKeyCount = 8;
+                        toggleKeyIdx = 7;
+                    }
+                }
+                if (ImGui::Combo("Live FP16 A/B Hotkey (Restart)##sm86", &toggleKeyIdx, toggleKeyOptions,
+                                 toggleKeyCount))
+                {
+                    if (toggleKeyIdx >= 0 && toggleKeyIdx < 7)
+                        config->FGDLSSGAmpereMfgToggleOfficialKey = std::string(storedToggleKeys[toggleKeyIdx]);
+                }
+                ShowHelpMarker("sdli1995 0.4.3+ [Debug] ToggleOfficialKey:\n"
+                               "Once set, saved, and restarted, press this key in-game anytime to hot-switch\n"
+                               "SR & RR between accelerated INT8 and Official NVIDIA FP16 on the very next frame\n"
+                               "with zero restart (great for instant FPS/visual A/B comparison).\n"
+                               "Note: switching between Precision and Performance tiers still requires a restart.");
 
-                if (ImGui::Combo("Optimized Kernels##sm86", &optimized, optimizedTiers, 4))
-                    config->FGDLSSGAmpereMfgOptimized = optimized;
-                ShowHelpMarker(
-                    "Optimization consistency tier for generated frames:\n"
-                    "0 - Stock: Original stock numerics, no kernel acceleration (conservative).\n"
-                    "1 - Bit-identical: Recommended default. Fastest kernel pipeline with 0 dB deviation (~19-32% GPU "
-                    "latency reduction).\n"
-                    "2 - Fast lossy: Faster image-processing kernels with PSNR > 50 dB against stock output (310.9 "
-                    "runtime only).\n"
-                    "3 - Fastest lossy: All lossy accelerations enabled, including texture-unit bilinear sampling.\n"
-                    "Save Settings and restart to apply.");
+                bool sm86DebugHud = config->FGDLSSGAmpereMfgDebugHud.value_or_default();
+                if (ImGui::Checkbox("SM86 Debug HUD - GPU ms & Cadence (Restart)##sm86", &sm86DebugHud))
+                {
+                    config->FGDLSSGAmpereMfgDebugHud = sm86DebugHud;
+                }
+                ShowHelpMarker("sdli1995 0.4.3+ [Debug] DebugHud=1:\n"
+                               "Shows live Row 0 SR/RR mode & GPU ms (flips orange ORIG when FP16 toggle is active)\n"
+                               "and Row 1 DLSS-G GPU ms + [RL] [G1] [G2] [G3] cadence strip.\n"
+                               "Zero overhead when unchecked. Save Settings and restart to apply.");
 
                 // DLSS Super Resolution Preset Lock combo (sdli1995 0.4.3+)
                 const char* srPresetOptions[] = { "Auto (Follows SR / M on Perf, L on UltraPerf)",
@@ -7007,26 +7023,25 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             {
                 NvApiCuModuleBridge::SetReflexBaseFpsLimit(s_linuxReflexFps);
             }
-            ImGui::SameLine(0.0f, 16.0f);
+            ImGui::SameLine(0.0f, 8.0f);
             if (ImGui::Button("Off##linux_reflex"))
             {
                 s_linuxReflexFps = 0.0f;
                 NvApiCuModuleBridge::SetReflexBaseFpsLimit(0.0f);
             }
-
+            ImGui::SameLine(0.0f, 10.0f);
             const float activeCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
             if (activeCap > 0.0f)
             {
                 const uint32_t us = NvApiCuModulePolicy::ComputeReflexIntervalUs(activeCap);
-                ImGui::Text("Reflex cap: %.0f FPS (%u us)%s", activeCap, us,
+                ImGui::Text("%.0f FPS (%u us)%s", activeCap, us,
                             NvApiCuModuleBridge::IsReflexSleepHookActive() ? "" : " [pending]");
             }
             else
             {
-                ImGui::Text("Reflex cap: Off (0 = uncapped)");
+                ImGui::TextDisabled("Off (uncapped)");
             }
 
-            ImGui::Spacing();
             bool swapchainBoost = config->FGDLSSGLinuxSwapchainBoost.value_or_default();
             if (ImGui::Checkbox("MFG Swapchain Boost (Live)##linux_sc_boost", &swapchainBoost))
             {
@@ -7042,11 +7057,11 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             const int activeGen = NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames();
             if (scImages > 0)
             {
+                ImGui::SameLine(0.0f, 10.0f);
                 if (activeGen > 0)
-                    ImGui::Text("Swapchain: %u imgs (%dX %s)", scImages, activeGen + 1,
-                                scBoosted ? "boosted" : "stock");
+                    ImGui::TextDisabled("(%u imgs, %dX %s)", scImages, activeGen + 1, scBoosted ? "boosted" : "stock");
                 else
-                    ImGui::Text("Swapchain: %u imgs (%s, FG off)", scImages, scBoosted ? "boosted" : "stock");
+                    ImGui::TextDisabled("(%u imgs, %s)", scImages, scBoosted ? "boosted" : "stock");
             }
         }
     }
