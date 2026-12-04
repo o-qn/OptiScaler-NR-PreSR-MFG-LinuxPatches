@@ -712,6 +712,12 @@ class Config
     CustomOptional<std::string> FGDLSSGAmpereMfgRrMode {
         "Off"
     }; // 0.4.3+: DLSS RR INT8 acceleration tier: Off (default) / Precision (Mixed) / Performance
+    CustomOptional<bool> FGDLSSGAmpereMfgDebugHud {
+        false
+    }; // 0.4.3+: Unified two-row Debug HUD ([Debug] DebugHud=1): SR/RR ms + DLSS-G ms & cadence strip
+    CustomOptional<std::string> FGDLSSGAmpereMfgToggleOfficialKey {
+        "Off"
+    }; // 0.4.3+: Frame-boundary hot-switch hotkey ([Debug] ToggleOfficialKey=<key>): Off / F9..F12 / Pause / etc.
     CustomOptional<std::string, NoDefault>
         FGDLSSGAmpereMfgSpoofArchToGame; // 0.3.3: Streamline/Game arch spoofing: auto / 1 / 0
     CustomOptional<int> FGDLSSGAmpereMfgLogLevel {

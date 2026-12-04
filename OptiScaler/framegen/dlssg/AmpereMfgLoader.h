@@ -289,6 +289,40 @@ inline std::string ResolveRayReconstructionIniMode(const std::string& rrMode)
     return "Off";
 }
 
+/// Validates and normalizes dlssg_sm86 0.4.3+ [Debug] ToggleOfficialKey.
+/// Returns "" when disabled ("Off" / "None" / "0" / empty) or invalid (contains whitespace/control chars).
+inline std::string ResolveToggleOfficialKey(const std::string& rawKey)
+{
+    size_t start = 0;
+    while (start < rawKey.size() && (rawKey[start] == ' ' || rawKey[start] == '\t'))
+        ++start;
+    size_t end = rawKey.size();
+    while (end > start && (rawKey[end - 1] == ' ' || rawKey[end - 1] == '\t'))
+        --end;
+
+    if (start >= end)
+        return "";
+
+    std::string token = rawKey.substr(start, end - start);
+    std::string lower = token;
+    for (char& c : lower)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    if (lower == "off" || lower == "none" || lower == "0" || lower == "false" || lower == "auto")
+        return "";
+
+    if (token.size() > 24)
+        return "";
+
+    for (unsigned char c : token)
+    {
+        if (c <= 0x20 || c >= 0x7F || c == '=' || c == ';' || c == '[' || c == ']')
+            return "";
+    }
+
+    return token;
+}
+
 /// Formats dlssg_sm86.ini content with 0.3.x/0.4.x specification ([General], [FrameGeneration] Optimized 0-3,
 /// MaxGeneratedFrames up to 5, [DLSSG], [SuperResolution], [RayReconstruction], [Compatibility] Preset,
 /// SpoofArchToGame, DynamicMFG/DynamicTargetFPS).
@@ -303,7 +337,8 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
                                        float dynamicTargetFps = 0.0f, bool hasDynamicMfgSupport = false,
                                        bool internalModeActive = false, uint32_t realArch = 0,
                                        const std::string& dlssgMode = "Quality", const std::string& srMode = "Off",
-                                       const std::string& srPreset = "Auto", const std::string& rrMode = "Off")
+                                       const std::string& srPreset = "Auto", const std::string& rrMode = "Off",
+                                       bool debugHud = false, const std::string& toggleOfficialKey = "")
 {
     // Clamping of MaxGeneratedFrames for 0.3.x: 1 to 5 (5 = 6X)
     if (maxFrames <= 0 || maxFrames > 5)
@@ -382,6 +417,16 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
     ss << "[Runtime]\n";
     ss << "Mode=Bundled\n";
     ss << "CacheDirectory=\n";
+
+    const std::string validToggleKey = ResolveToggleOfficialKey(toggleOfficialKey);
+    if (debugHud || !validToggleKey.empty())
+    {
+        ss << "\n[Debug]\n";
+        if (debugHud)
+            ss << "DebugHud=1\n";
+        if (!validToggleKey.empty())
+            ss << "ToggleOfficialKey=" << validToggleKey << "\n";
+    }
 
     return ss.str();
 }

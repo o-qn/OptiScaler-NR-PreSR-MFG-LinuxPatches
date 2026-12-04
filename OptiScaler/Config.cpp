@@ -209,6 +209,15 @@ bool Config::Reload(std::filesystem::path iniPath)
                 else
                     FGDLSSGAmpereMfgRrMode.set_from_config("Off");
             }
+            FGDLSSGAmpereMfgDebugHud.set_from_config(readBool("DLSSG", "AmpereMfgDebugHud"));
+            if (auto toggleKey = readString("DLSSG", "AmpereMfgToggleOfficialKey"); toggleKey.has_value())
+            {
+                if (lstrcmpiA(toggleKey.value().c_str(), "off") == 0 ||
+                    lstrcmpiA(toggleKey.value().c_str(), "none") == 0 || toggleKey.value() == "0")
+                    FGDLSSGAmpereMfgToggleOfficialKey.set_from_config("Off");
+                else
+                    FGDLSSGAmpereMfgToggleOfficialKey.set_from_config(toggleKey.value());
+            }
             if (auto spoofArch = readString("DLSSG", "AmpereMfgSpoofArchToGame"); spoofArch.has_value())
             {
                 if (lstrcmpiA(spoofArch.value().c_str(), "1") == 0 ||
@@ -1338,6 +1347,10 @@ bool Config::SaveIni(std::filesystem::path destination)
         ini.SetValue("DLSSG", "AmpereMfgSrPreset",
                      Instance()->FGDLSSGAmpereMfgSrPreset.value_for_config_or("Auto").c_str());
         ini.SetValue("DLSSG", "AmpereMfgRrMode", Instance()->FGDLSSGAmpereMfgRrMode.value_for_config_or("Off").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgDebugHud",
+                     GetBoolValue(Instance()->FGDLSSGAmpereMfgDebugHud.value_for_config()).c_str());
+        ini.SetValue("DLSSG", "AmpereMfgToggleOfficialKey",
+                     Instance()->FGDLSSGAmpereMfgToggleOfficialKey.value_for_config_or("Off").c_str());
         ini.SetValue("DLSSG", "AmpereMfgSpoofArchToGame",
                      Instance()->FGDLSSGAmpereMfgSpoofArchToGame.value_for_config_or("auto").c_str());
         ini.SetValue("DLSSG", "AmpereMfgLogLevel",
