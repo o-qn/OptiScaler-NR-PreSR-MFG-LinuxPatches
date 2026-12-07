@@ -22,7 +22,6 @@ std::string ReadSource(const char* path)
     ss << in.rdbuf();
     return ss.str();
 }
-
 // Build a valid NVIDIA CUDA fatbin (magic 0xBA55ED50, ver=1, hdr=16) containing one ELF entry
 // and one PTX entry declaring ".target sm_<ptxArch>".
 std::vector<uint8_t> BuildSyntheticFatbin(uint32_t elfArch, uint32_t ptxArch)
@@ -329,6 +328,81 @@ int main()
             ++calls;
         assert(calls == 3);
         std::printf("  [PASS] Case 8: LinuxCuModuleBridge wiring and launch-failure logging\n");
+    }
+
+    // 9. Linux Reflex base-FPS limiter policy (NvAPI_D3D_SetSleepMode)
+    {
+        int dummy = 0;
+        assert(kIdSetSleepMode == 0xAC1CA9E0u);
+        assert(ShouldWrapSetSleepMode(true, true, true, true, &dummy));
+        assert(!ShouldWrapSetSleepMode(false, false, true, true, &dummy)); // Windows: off
+        assert(!ShouldWrapSetSleepMode(true, true, true, false, &dummy));  // Non-External FG: off
+        assert(!ShouldWrapSetSleepMode(true, true, false, true, &dummy));  // Non-NVIDIA: off
+        assert(!ShouldWrapSetSleepMode(true, true, true, true, nullptr));  // No driver fn: off
+
+        assert(ComputeReflexIntervalUs(0.0f) == 0);
+        assert(ComputeReflexIntervalUs(-10.0f) == 0);
+        assert(ComputeReflexIntervalUs(40.0f) == 25000);
+        assert(ComputeReflexIntervalUs(50.0f) == 20000);
+        assert(ComputeReflexIntervalUs(60.0f) == 16667);
+
+        assert(ParseEnvReflexBaseFps(nullptr) == 0.0f);
+        assert(ParseEnvReflexBaseFps("0") == 0.0f);
+        assert(ParseEnvReflexBaseFps("45") == 45.0f);
+        assert(ParseEnvReflexBaseFps("5") == 10.0f);
+        std::printf("  [PASS] Case 9: Linux Reflex base-FPS limiter policy\n");
+    }
+
+    // 10. Linux External MFG Vulkan swapchain minImageCount scaling (follows active multiplier)
+    {
+        // Standard Wayland NVIDIA surface: min=2, max=8, vkd3d requests 3
+        assert(ResolveLinuxMfgSwapchainImageCount(0, 3, 2, 8, nullptr) == 3); // FG off -> stock 3 (no wasted VRAM)
+        assert(ResolveLinuxMfgSwapchainImageCount(1, 3, 2, 8, nullptr) == 3); // 2X -> 3 (stock already enough)
+        assert(ResolveLinuxMfgSwapchainImageCount(1, 2, 2, 8, nullptr) == 3); // 2X with 2-img request -> 3
+        assert(ResolveLinuxMfgSwapchainImageCount(2, 3, 2, 8, nullptr) == 4); // 3X -> 4
+        assert(ResolveLinuxMfgSwapchainImageCount(3, 3, 2, 8, nullptr) == 5); // 4X -> 5
+        assert(ResolveLinuxMfgSwapchainImageCount(4, 3, 2, 8, nullptr) == 6); // 5X -> 6
+        assert(ResolveLinuxMfgSwapchainImageCount(5, 3, 2, 8, nullptr) == 7); // 6X -> 7
+
+        // Surface maxImageCount = 0 means unlimited -> cap safely at 7 (<= MenuOverlayVk MaxImages=8)
+        assert(ResolveLinuxMfgSwapchainImageCount(5, 3, 2, 0, nullptr) == 7);
+
+        // Surface with tighter maxImageCount clamps cleanly
+        assert(ResolveLinuxMfgSwapchainImageCount(5, 3, 2, 5, nullptr) == 5);
+
+        // Explicit OPTISCALER_VK_IMAGE_COUNT overrides
+        assert(ResolveLinuxMfgSwapchainImageCount(3, 3, 2, 8, "0") == 3);
+        assert(ResolveLinuxMfgSwapchainImageCount(3, 3, 2, 8, "off") == 3);
+        assert(ResolveLinuxMfgSwapchainImageCount(0, 3, 2, 8, "6") == 6);
+        assert(ResolveLinuxMfgSwapchainImageCount(3, 3, 2, 8, "9") == 5); // out of range -> active multiplier
+
+        std::printf("  [PASS] Case 10: Linux External MFG swapchain minImageCount scaling (active multiplier)\n");
+    }
+
+    // 11. Live swapchain rebuild anti-loop policy + Vulkan_Hooks device cleanup / default alpha wiring
+    {
+        // Mismatch triggers rebuild when not already settled at desired count
+        assert(ShouldTriggerLiveSwapchainRebuild(3, 5, 3, true));
+        assert(ShouldTriggerLiveSwapchainRebuild(5, 3, 5, true));
+        // Already at desired count -> no rebuild
+        assert(!ShouldTriggerLiveSwapchainRebuild(5, 5, 5, true));
+        // Driver clamped/rounded to 6 when we already requested 5 -> settled, never loop!
+        assert(!ShouldTriggerLiveSwapchainRebuild(6, 5, 5, true));
+        // Uninitialized -> no rebuild
+        assert(!ShouldTriggerLiveSwapchainRebuild(0, 5, 0, false));
+        assert(!ShouldTriggerLiveSwapchainRebuild(3, 0, 3, true));
+
+        const std::string vkHooks = ReadSource("OptiScaler/hooks/Vulkan_Hooks.cpp");
+        assert(!vkHooks.empty());
+        // vkDestroyDevice drops entries from _devicePhysicalDevices
+        assert(vkHooks.find("hkvkDestroyDevice(") != std::string::npos);
+        assert(vkHooks.find("_devicePhysicalDevices.erase(device);") != std::string::npos);
+        // compositeAlpha opaque forcing is opt-in (OPTISCALER_VK_FORCE_OPAQUE), not default
+        assert(vkHooks.find("GetLinuxMfgSwapchainEnv().forceOpaqueAlpha") != std::string::npos);
+        // Live swapchain rebuild via one-shot VK_ERROR_OUT_OF_DATE_KHR in hkvkQueuePresentKHR
+        assert(vkHooks.find("ShouldTriggerLiveSwapchainRebuild(") != std::string::npos);
+        assert(vkHooks.find("result = VK_ERROR_OUT_OF_DATE_KHR;") != std::string::npos);
+        std::printf("  [PASS] Case 11: live swapchain rebuild policy, vkDestroyDevice cleanup, opt-in opaque alpha\n");
     }
 
     std::printf("=== All NVAPI Linux CuModule Bridge Unit Tests PASSED! ===\n");

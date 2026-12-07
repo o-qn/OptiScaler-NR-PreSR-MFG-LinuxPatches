@@ -13,6 +13,8 @@
 #include <framegen/xefg/XeMfgLoader.h>
 #include <framegen/smoothmotion/NVSmooth30Loader.h>
 #include <nvapi/NvApiHooks.h>
+#include <nvapi/NvApiCuModuleBridge.h>
+#include <nvapi/NvApiCuModulePolicy.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -6915,6 +6917,62 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             }
 
             ImGui::EndDisabled();
+        }
+
+        if (state.externalFrameGeneration && state.isRunningOnLinux)
+        {
+            ImGui::Spacing();
+            ImGui::SeparatorText("Linux Reflex FPS Cap");
+
+            static float s_linuxReflexFps = -1.0f;
+            if (s_linuxReflexFps < 0.0f)
+                s_linuxReflexFps = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
+
+            ImGui::SliderFloat("Reflex FPS##linux_reflex", &s_linuxReflexFps, 0.0f, 300.0f, "%.0f");
+            if (ImGui::Button("Apply##linux_reflex"))
+            {
+                NvApiCuModuleBridge::SetReflexBaseFpsLimit(s_linuxReflexFps);
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            if (ImGui::Button("Off##linux_reflex"))
+            {
+                s_linuxReflexFps = 0.0f;
+                NvApiCuModuleBridge::SetReflexBaseFpsLimit(0.0f);
+            }
+            ImGui::SameLine(0.0f, 10.0f);
+            const float activeCap = NvApiCuModuleBridge::GetReflexBaseFpsLimit();
+            if (activeCap > 0.0f)
+            {
+                const uint32_t us = NvApiCuModulePolicy::ComputeReflexIntervalUs(activeCap);
+                ImGui::Text("%.0f FPS (%u us)%s", activeCap, us,
+                            NvApiCuModuleBridge::IsReflexSleepHookActive() ? "" : " [pending]");
+            }
+            else
+            {
+                ImGui::TextDisabled("Off (uncapped)");
+            }
+
+            bool swapchainBoost = config->FGDLSSGLinuxSwapchainBoost.value_or_default();
+            if (ImGui::Checkbox("MFG Swapchain Boost (Live)##linux_sc_boost", &swapchainBoost))
+            {
+                config->FGDLSSGLinuxSwapchainBoost = swapchainBoost;
+            }
+            ShowHelpMarker("Auto-scales Vulkan swapchain images to match the active MFG multiplier\n"
+                           "(FG off/2X: 3, 3X: 4, 4X: 5, 5X: 6, 6X: 7) and rebuilds live without restarting.\n"
+                           "Click Save INI to keep your choice across launches.");
+
+            uint32_t scImages = 0;
+            bool scBoosted = false;
+            NvApiCuModuleBridge::GetLinuxSwapchainStatus(scImages, scBoosted);
+            const int activeGen = NvApiCuModuleBridge::GetActiveDlssgGeneratedFrames();
+            if (scImages > 0)
+            {
+                ImGui::SameLine(0.0f, 10.0f);
+                if (activeGen > 0)
+                    ImGui::TextDisabled("(%u imgs, %dX %s)", scImages, activeGen + 1, scBoosted ? "boosted" : "stock");
+                else
+                    ImGui::TextDisabled("(%u imgs, %s)", scImages, scBoosted ? "boosted" : "stock");
+            }
         }
     }
 }
