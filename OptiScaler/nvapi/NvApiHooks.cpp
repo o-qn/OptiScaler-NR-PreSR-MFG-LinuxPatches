@@ -593,6 +593,13 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
             if (realFunc)
                 return realFunc;
 
+            if (!Config::Instance()->LinuxFlipConfigStub.value_or_default())
+            {
+                LOG_INFO("hkNvAPI_QueryInterface: NvAPI_D3D12_SetFlipConfig stub disabled by [NvApi] "
+                         "LinuxFlipConfigStub=false; returning nullptr");
+                return nullptr;
+            }
+
             LOG_INFO("hkNvAPI_QueryInterface: NvAPI_D3D12_SetFlipConfig is unimplemented by driver; providing stub "
                      "returning NVAPI_OK");
             return reinterpret_cast<void*>(&hkNvAPI_D3D12_SetFlipConfig);
@@ -626,6 +633,13 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
         const auto functionPointer = o_NvAPI_QueryInterface ? o_NvAPI_QueryInterface(InterfaceId) : nullptr;
         if (functionPointer)
             return functionPointer;
+
+        if (!Config::Instance()->LinuxFlipConfigStub.value_or_default())
+        {
+            LOG_INFO("hkNvAPI_QueryInterface: NvAPI_D3D12_SetFlipConfig stub disabled by [NvApi] "
+                     "LinuxFlipConfigStub=false; returning nullptr");
+            return nullptr;
+        }
 
         LOG_INFO("hkNvAPI_QueryInterface: NvAPI_D3D12_SetFlipConfig unimplemented on Linux; providing stub returning "
                  "NVAPI_OK");
