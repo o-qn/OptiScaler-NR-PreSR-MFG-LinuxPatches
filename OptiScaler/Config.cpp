@@ -8,7 +8,9 @@
 #include <hooks/Streamline_Hooks.h>
 #include <misc/IdentifyGpu.h>
 #include <misc/EarlyGpuArch.h>
+#include <framegen/dlssg/AmpereMfgSdli043.h>
 #include <framegen/dlssg/DlssgPresetPolicy.h>
+#include <framegen/nvngx/NvngxFgConfigPolicy.h>
 
 #include <SimpleIni.h>
 
@@ -151,7 +153,6 @@ bool Config::Reload(std::filesystem::path iniPath)
             }
             FGDLSSGAmpereMfgHardwareBilinear.set_from_config(readBool("DLSSG", "AmpereMfgHardwareBilinear"));
             FGDLSSGAmpereMfgBlockGameXeFG.set_from_config(readBool("DLSSG", "AmpereMfgBlockGameXeFG"));
-            FGDLSSGLinuxSwapchainBoost.set_from_config(readBool("DLSSG", "LinuxMfgSwapchainBoost"));
             FGDLSSGLinuxCuModuleBridge.set_from_config(readBool("DLSSG", "LinuxCuModuleBridge"));
             if (auto intOpt = readInt("DLSSG", "AmpereMfgOptimized"); intOpt.has_value())
                 FGDLSSGAmpereMfgOptimized.set_from_config(intOpt.value());
@@ -167,56 +168,6 @@ bool Config::Reload(std::filesystem::path iniPath)
                     FGDLSSGAmpereMfgPreset.set_from_config("C");
                 else
                     FGDLSSGAmpereMfgPreset.set_from_config("Auto");
-            }
-            if (auto dlssgMode = readString("DLSSG", "AmpereMfgDlssgMode"); dlssgMode.has_value())
-            {
-                if (lstrcmpiA(dlssgMode.value().c_str(), "performance") == 0 ||
-                    lstrcmpiA(dlssgMode.value().c_str(), "perf") == 0)
-                    FGDLSSGAmpereMfgDlssgMode.set_from_config("Performance");
-                else
-                    FGDLSSGAmpereMfgDlssgMode.set_from_config("Quality");
-            }
-            if (auto srMode = readString("DLSSG", "AmpereMfgSrMode"); srMode.has_value())
-            {
-                if (lstrcmpiA(srMode.value().c_str(), "precision") == 0 ||
-                    lstrcmpiA(srMode.value().c_str(), "int8") == 0 ||
-                    lstrcmpiA(srMode.value().c_str(), "auto-int8") == 0)
-                    FGDLSSGAmpereMfgSrMode.set_from_config("Precision");
-                else if (lstrcmpiA(srMode.value().c_str(), "performance") == 0 ||
-                         lstrcmpiA(srMode.value().c_str(), "perf") == 0 ||
-                         lstrcmpiA(srMode.value().c_str(), "auto-perf") == 0)
-                    FGDLSSGAmpereMfgSrMode.set_from_config("Performance");
-                else
-                    FGDLSSGAmpereMfgSrMode.set_from_config("Off");
-            }
-            if (auto srPreset = readString("DLSSG", "AmpereMfgSrPreset"); srPreset.has_value())
-            {
-                if (lstrcmpiA(srPreset.value().c_str(), "m") == 0)
-                    FGDLSSGAmpereMfgSrPreset.set_from_config("M");
-                else if (lstrcmpiA(srPreset.value().c_str(), "l") == 0)
-                    FGDLSSGAmpereMfgSrPreset.set_from_config("L");
-                else
-                    FGDLSSGAmpereMfgSrPreset.set_from_config("Auto");
-            }
-            if (auto rrMode = readString("DLSSG", "AmpereMfgRrMode"); rrMode.has_value())
-            {
-                if (lstrcmpiA(rrMode.value().c_str(), "precision") == 0 ||
-                    lstrcmpiA(rrMode.value().c_str(), "mixed") == 0)
-                    FGDLSSGAmpereMfgRrMode.set_from_config("Precision");
-                else if (lstrcmpiA(rrMode.value().c_str(), "performance") == 0 ||
-                         lstrcmpiA(rrMode.value().c_str(), "perf") == 0)
-                    FGDLSSGAmpereMfgRrMode.set_from_config("Performance");
-                else
-                    FGDLSSGAmpereMfgRrMode.set_from_config("Off");
-            }
-            FGDLSSGAmpereMfgDebugHud.set_from_config(readBool("DLSSG", "AmpereMfgDebugHud"));
-            if (auto toggleKey = readString("DLSSG", "AmpereMfgToggleOfficialKey"); toggleKey.has_value())
-            {
-                if (lstrcmpiA(toggleKey.value().c_str(), "off") == 0 ||
-                    lstrcmpiA(toggleKey.value().c_str(), "none") == 0 || toggleKey.value() == "0")
-                    FGDLSSGAmpereMfgToggleOfficialKey.set_from_config("Off");
-                else
-                    FGDLSSGAmpereMfgToggleOfficialKey.set_from_config(toggleKey.value());
             }
             if (auto spoofArch = readString("DLSSG", "AmpereMfgSpoofArchToGame"); spoofArch.has_value())
             {
@@ -278,6 +229,37 @@ bool Config::Reload(std::filesystem::path iniPath)
                     FGDLSSGAmpereMfgLinuxFallbackType.set_from_config("xefg");
                 else if (lstrcmpiA(fallbackType.value().c_str(), "fsrfg") == 0)
                     FGDLSSGAmpereMfgLinuxFallbackType.set_from_config("fsrfg");
+            }
+
+            // sdli1995 0.4.3+ keys (AmpereMfgSdli043.h): only a canonical value is stored; auto / unknown keep the
+            // default, so the mod never gets a value it would refuse.
+            {
+                const auto storeCanonical = [&](const char* key, CustomOptional<std::string, NoDefault>& target,
+                                                std::string (*normalize)(const std::string&))
+                {
+                    if (auto text = readString("DLSSG", key); text.has_value())
+                    {
+                        const std::string canonical = normalize(text.value());
+                        if (AmpereMfgSdli043::Lower(canonical) == AmpereMfgSdli043::Lower(text.value()))
+                            target.set_from_config(canonical);
+                        else
+                            LOG_WARN("Config: Invalid DLSSG.{} value: {}. Using the default.", key, text.value());
+                    }
+                };
+                storeCanonical("AmpereMfgFgKernelMode", FGDLSSGAmpereMfgFgKernelMode,
+                               AmpereMfgSdli043::NormalizeFgKernelMode);
+                storeCanonical("AmpereMfgSrMode", FGDLSSGAmpereMfgSrMode, AmpereMfgSdli043::NormalizeSrMode);
+                storeCanonical("AmpereMfgRrMode", FGDLSSGAmpereMfgRrMode, AmpereMfgSdli043::NormalizeRrMode);
+                FGDLSSGAmpereMfgDebugHud.set_from_config(readBool("DLSSG", "AmpereMfgDebugHud"));
+                if (auto key = readString("DLSSG", "AmpereMfgToggleOfficialKey"); key.has_value())
+                {
+                    const std::string canonical = AmpereMfgSdli043::NormalizeToggleKey(key.value());
+                    if (!canonical.empty())
+                        FGDLSSGAmpereMfgToggleOfficialKey.set_from_config(canonical);
+                    else
+                        LOG_WARN("Config: Invalid DLSSG.AmpereMfgToggleOfficialKey value: {}. No key is set.",
+                                 key.value());
+                }
             }
 
             if (auto smOptD = readBool("DLSSG", "SmoothMotion"); smOptD.has_value())
@@ -343,8 +325,15 @@ bool Config::Reload(std::filesystem::path iniPath)
                 }
             }
 
+            FGOutputIgnoredByNvngx.clear();
+
             if (auto FGOutputString = readString("FrameGen", "FGOutput");
-                FGInput.value_or_default() != FGInput::NvngxFG && FGOutputString.has_value())
+                FGInput.value_or_default() == FGInput::NvngxFG && FGOutputString.has_value())
+            {
+                if (NvngxFgConfigPolicy::NamesFgOutput(FGOutputString.value().c_str()))
+                    FGOutputIgnoredByNvngx = FGOutputString.value();
+            }
+            else if (FGOutputString.has_value())
             {
                 if (lstrcmpiA(FGOutputString.value().c_str(), "nofg") == 0)
                     FGOutput.set_from_config(FGOutput::NoFG);
@@ -1093,6 +1082,7 @@ bool Config::Reload(std::filesystem::path iniPath)
         // NvApi
         {
             DisableFlipMetering.set_from_config(readBool("NvApi", "DisableFlipMetering"));
+            DisableOTA.set_from_config(readBool("NvApi", "DisableOTA"));
         }
 
         // Spoofing
@@ -1341,16 +1331,6 @@ bool Config::SaveIni(std::filesystem::path destination)
                      GetIntValue(Instance()->FGDLSSGAmpereMfgOptimized.value_for_config()).c_str());
         ini.SetValue("DLSSG", "AmpereMfgPreset",
                      Instance()->FGDLSSGAmpereMfgPreset.value_for_config_or("auto").c_str());
-        ini.SetValue("DLSSG", "AmpereMfgDlssgMode",
-                     Instance()->FGDLSSGAmpereMfgDlssgMode.value_for_config_or("Quality").c_str());
-        ini.SetValue("DLSSG", "AmpereMfgSrMode", Instance()->FGDLSSGAmpereMfgSrMode.value_for_config_or("Off").c_str());
-        ini.SetValue("DLSSG", "AmpereMfgSrPreset",
-                     Instance()->FGDLSSGAmpereMfgSrPreset.value_for_config_or("Auto").c_str());
-        ini.SetValue("DLSSG", "AmpereMfgRrMode", Instance()->FGDLSSGAmpereMfgRrMode.value_for_config_or("Off").c_str());
-        ini.SetValue("DLSSG", "AmpereMfgDebugHud",
-                     GetBoolValue(Instance()->FGDLSSGAmpereMfgDebugHud.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "AmpereMfgToggleOfficialKey",
-                     Instance()->FGDLSSGAmpereMfgToggleOfficialKey.value_for_config_or("Off").c_str());
         ini.SetValue("DLSSG", "AmpereMfgSpoofArchToGame",
                      Instance()->FGDLSSGAmpereMfgSpoofArchToGame.value_for_config_or("auto").c_str());
         ini.SetValue("DLSSG", "AmpereMfgLogLevel",
@@ -1361,8 +1341,16 @@ bool Config::SaveIni(std::filesystem::path destination)
                      Instance()->FGDLSSGAmpereMfgLinuxFallbackType.value_for_config_or("auto").c_str());
         ini.SetValue("DLSSG", "AmpereMfgBlockGameXeFG",
                      GetBoolValue(Instance()->FGDLSSGAmpereMfgBlockGameXeFG.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "LinuxMfgSwapchainBoost",
-                     GetBoolValue(Instance()->FGDLSSGLinuxSwapchainBoost.value_for_config()).c_str());
+        ini.SetValue("DLSSG", "AmpereMfgFgKernelMode",
+                     Instance()->FGDLSSGAmpereMfgFgKernelMode.value_for_config_or("auto").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgSrMode",
+                     Instance()->FGDLSSGAmpereMfgSrMode.value_for_config_or("auto").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgRrMode",
+                     Instance()->FGDLSSGAmpereMfgRrMode.value_for_config_or("auto").c_str());
+        ini.SetValue("DLSSG", "AmpereMfgDebugHud",
+                     GetBoolValue(Instance()->FGDLSSGAmpereMfgDebugHud.value_for_config()).c_str());
+        ini.SetValue("DLSSG", "AmpereMfgToggleOfficialKey",
+                     Instance()->FGDLSSGAmpereMfgToggleOfficialKey.value_for_config_or("auto").c_str());
         ini.SetValue("DLSSG", "LinuxCuModuleBridge",
                      GetBoolValue(Instance()->FGDLSSGLinuxCuModuleBridge.value_for_config()).c_str());
         ini.SetValue("DLSSG", "SmoothMotion", GetBoolValue(Instance()->FGDLSSGSmoothMotion.value_for_config()).c_str());
@@ -2107,6 +2095,7 @@ bool Config::SaveIni(std::filesystem::path destination)
     {
         ini.SetValue("NvApi", "DisableFlipMetering",
                      GetBoolValue(Instance()->DisableFlipMetering.value_for_config()).c_str());
+        ini.SetValue("NvApi", "DisableOTA", GetBoolValue(Instance()->DisableOTA.value_for_config()).c_str());
     }
 
     // DRS

@@ -10,7 +10,7 @@
 
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Version = "v0.10.0",
+    [string]$Version = "v0.10.6",
     [switch]$SkipBuild,
     [switch]$IncludeDlssFrameGeneration,
     [switch]$AcceptNvidiaLicenses,
@@ -351,12 +351,12 @@ if ($IncludeAmpereMfg) {
         Copy-Item -LiteralPath $sm86Ini -Destination "$sm86DestDir\dlssg_sm86.ini"
     }
 
-    # Modular dlssg_sm86 layout (backend, kernels, runtime required; sr/rr preserved if present; xefg excluded)
+    # Modular dlssg_sm86 layout (backend, kernels, runtime required; sr and xefg excluded)
     $sm86RuntimeDir = "$sm86Src\dlssg_sm86"
     $targetModularDir = "$sm86DestDir\dlssg_sm86"
     if (Test-Path -LiteralPath $sm86RuntimeDir) {
         New-Item -ItemType Directory -Force -Path $targetModularDir | Out-Null
-        $components = @('backend', 'kernels', 'runtime', 'sr', 'rr')
+        $components = @('backend', 'kernels', 'runtime')
         foreach ($comp in $components) {
             $srcComp = Join-Path $sm86RuntimeDir $comp
             $destComp = Join-Path $targetModularDir $comp
@@ -365,7 +365,7 @@ if ($IncludeAmpereMfg) {
                 Copy-Item -LiteralPath $srcComp -Destination $targetModularDir -Recurse -Force
             }
         }
-        foreach ($ex in @('xefg')) {
+        foreach ($ex in @('sr', 'xefg')) {
             $exDir = Join-Path $targetModularDir $ex
             if (Test-Path -LiteralPath $exDir) {
                 Remove-Item -LiteralPath $exDir -Recurse -Force

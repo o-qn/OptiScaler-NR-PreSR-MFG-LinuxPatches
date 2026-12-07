@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 
 #include "AmpereMfgLoader.h"
+#include "AmpereMfgSdli043.h"
 #include "AmpereMfgStatusText.h"
 #include "DlssgRuntimeGeneration.h"
 
@@ -28,6 +29,14 @@ HMODULE s_hModule = nullptr;
 PFN_DLSSG_RequestControl s_pfnRequestControl = nullptr;
 PFN_DLSSG_SetDisplayTarget s_pfnSetDisplayTarget = nullptr;
 PFN_DLSSG_RequestUI s_pfnRequestUI = nullptr;
+
+// sdli1995 0.4.3 SR / RR route files beside the mod (AmpereMfgSdli043::FindRouteFiles).
+void NoteRouteFiles(Status& status)
+{
+    const auto files = AmpereMfgSdli043::FindRouteFiles(std::filesystem::path(status.LoadedDllPath).parent_path());
+    status.SrFilesFound = files.Sr;
+    status.RrFilesFound = files.Rr;
+}
 } // namespace
 
 Status ProbeCandidate(bool forceRefresh)
@@ -152,10 +161,13 @@ Status ProbeCandidate(bool forceRefresh)
         s_status.Variant = DetectModVariant(dllPath, &s_status.ModName, &s_status.ModVersion);
         s_status.HasDynamicMfgSupport = (s_status.Variant == ModVariant::SilyNoMeta) && HasDynamicMfgSupport(dllPath);
         s_status.LiveControlSupported = (s_status.Variant == ModVariant::SilyNoMeta);
+        NoteRouteFiles(s_status);
     }
     else
     {
         s_status.DllFound = false;
+        s_status.SrFilesFound = false;
+        s_status.RrFilesFound = false;
         s_status.LoadedDllPath.clear();
         s_status.Variant = ModVariant::Unknown;
         s_status.ModName = "Not found";
@@ -347,12 +359,6 @@ std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime, bool has
                                        configuredRouter, hasSm75Support, is3101Runtime);
     const int optimized = cfg->FGDLSSGAmpereMfgOptimized.value_or(1);
     const std::string preset = cfg->FGDLSSGAmpereMfgPreset.value_or("Auto");
-    const std::string dlssgMode = cfg->FGDLSSGAmpereMfgDlssgMode.value_or_default();
-    const std::string srMode = cfg->FGDLSSGAmpereMfgSrMode.value_or_default();
-    const std::string srPreset = cfg->FGDLSSGAmpereMfgSrPreset.value_or_default();
-    const std::string rrMode = cfg->FGDLSSGAmpereMfgRrMode.value_or_default();
-    const bool debugHud = cfg->FGDLSSGAmpereMfgDebugHud.value_or_default();
-    const std::string toggleOfficialKey = cfg->FGDLSSGAmpereMfgToggleOfficialKey.value_or_default();
     const std::string spoofArch = cfg->FGDLSSGAmpereMfgSpoofArchToGame.value_or("Auto");
     int logLevel = cfg->FGDLSSGAmpereMfgLogLevel.value_or(1);
     if (logLevel < 0 || logLevel > 3)
@@ -360,20 +366,60 @@ std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime, bool has
 
     const float dynamicTargetFps = cfg->FGDLSSGFramerateTargetDMFG.value_or(0.0f);
 
-    LOG_INFO("AmpereMfgLoader: 0.3.x/0.4.x INI: MaxFrames: {}, Optimized: {}, Preset: {}, DlssgMode: {}, SR: {}, RR: "
-             "{}, DebugHud: {}, ToggleOfficialKey: {}, Router: {}, SpoofArch: {}, LogLevel: {}, DynamicMFG: {}, "
-             "TargetFPS: {} (hasSm75Support: {}, is3101Runtime: {}, hasDynamicMfgSupport: {}) for GPU: {}",
-             maxFrames, optimized, preset, ResolveDlssgIniMode(dlssgMode),
-             ResolveSuperResolutionIniMode(srMode, srPreset), ResolveRayReconstructionIniMode(rrMode), debugHud,
-             ResolveToggleOfficialKey(toggleOfficialKey).empty() ? "Off" : ResolveToggleOfficialKey(toggleOfficialKey),
-             router, spoofArch, logLevel, dynamicMfg, dynamicTargetFps, hasSm75Support, is3101Runtime,
-             hasDynamicMfgSupport, IdentifyGpu::getPrimaryGpu().name);
+    LOG_INFO("AmpereMfgLoader: 0.3.x INI: MaxFrames: {}, Optimized: {}, Preset: {}, Router: {}, SpoofArch: {}, "
+             "LogLevel: {}, DynamicMFG: {}, TargetFPS: {} (hasSm75Support: {}, is3101Runtime: {}, "
+             "hasDynamicMfgSupport: {}) for GPU: {}",
+             maxFrames, optimized, preset, router, spoofArch, logLevel, dynamicMfg, dynamicTargetFps, hasSm75Support,
+             is3101Runtime, hasDynamicMfgSupport, IdentifyGpu::getPrimaryGpu().name);
 
     return FormatIniContent030(maxFrames, optimized, preset, kernelImg, hwBilinear, router, logLevel, spoofArch,
                                dynamicMfg, dynamicTargetFps, hasDynamicMfgSupport,
                                State::Instance().ampereMfgInternalActive,
-                               static_cast<uint32_t>(gpu.nvidiaArchInfo.architecture_id), dlssgMode, srMode, srPreset,
-                               rrMode, debugHud, toggleOfficialKey);
+                               static_cast<uint32_t>(gpu.nvidiaArchInfo.architecture_id));
+}
+
+// sdli1995 0.4.3+ keys (AmpereMfgSdli043.h). Older builds would refuse the new values, so they get the INI unchanged.
+// SR / RR modes need their files: 0.4.3 refuses the game's DLSS load when SR is on and dlssg_sm86\sr\ is missing.
+static std::string WithSdli043Keys(const std::string& ini, const Status& status)
+{
+    if (!AmpereMfgStatusText::IsSdli1995AtLeast043(status) || status.LoadedDllPath.empty())
+        return ini;
+
+    auto* cfg = Config::Instance();
+    AmpereMfgSdli043::Options wanted;
+    wanted.FgKernelMode = cfg->FGDLSSGAmpereMfgFgKernelMode.value_or("Quality");
+    wanted.SrMode = cfg->FGDLSSGAmpereMfgSrMode.value_or("Off");
+    wanted.RrMode = cfg->FGDLSSGAmpereMfgRrMode.value_or("Off");
+    wanted.DebugHud = cfg->FGDLSSGAmpereMfgDebugHud.value_or_default();
+    wanted.ToggleOfficialKey = cfg->FGDLSSGAmpereMfgToggleOfficialKey.value_or("");
+
+    const auto files = AmpereMfgSdli043::FindRouteFiles(std::filesystem::path(status.LoadedDllPath).parent_path());
+    const auto options = AmpereMfgSdli043::Effective(wanted, files);
+
+    if (AmpereMfgSdli043::NormalizeSrMode(wanted.SrMode) != options.SrMode)
+        LOG_WARN("AmpereMfgLoader: SR mode {} needs dlssg_sm86\\sr\\ (SR/RR add-on); writing Off", wanted.SrMode);
+    if (AmpereMfgSdli043::NormalizeRrMode(wanted.RrMode) != options.RrMode)
+        LOG_WARN("AmpereMfgLoader: RR mode {} needs dlssg_sm86\\rr\\ (SR/RR add-on); writing Off", wanted.RrMode);
+    const int optimized = cfg->FGDLSSGAmpereMfgOptimized.value_or(1);
+    if (AmpereMfgStatusText::FgKernelModeStallsFirstStart(options.FgKernelMode, optimized))
+        LOG_WARN(
+            "AmpereMfgLoader: FG kernel mode Performance with Optimized {}: the mod's first DLSS-G feature of this "
+            "session can stall the game 20-35 s (failed kernel launch, DLSS-G 0xBAD00002), then it recovers; "
+            "Quality avoids it",
+            AmpereMfgLoader::ValidOptimized(optimized));
+    else if (!AmpereMfgStatusText::FgKernelModeApplies(optimized))
+        LOG_INFO("AmpereMfgLoader: Optimized 0 (stock kernels): the mod ignores FG kernel mode {}",
+                 options.FgKernelMode);
+    if ((options.SrMode != "Off" || options.RrMode != "Off") && State::Instance().isRunningOnLinux)
+        LOG_WARN("AmpereMfgLoader: the mod's SR / RR acceleration is untested on Linux; it turns itself off when its "
+                 "CUDA check fails");
+
+    LOG_INFO("AmpereMfgLoader: 0.4.3 keys: FG kernels: {}, SR: {}, RR: {}, DebugHud: {}, ToggleOfficialKey: {} "
+             "(sr files: {}, rr files: {})",
+             options.FgKernelMode, options.SrMode, options.RrMode, options.DebugHud,
+             options.ToggleOfficialKey.empty() ? "none" : options.ToggleOfficialKey, files.Sr, files.Rr);
+
+    return AmpereMfgSdli043::AppendSections(ini, options);
 }
 
 std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime)
@@ -400,8 +446,10 @@ bool WriteCompanionIni()
     bool hasSm75 = false;
     bool is3101 = false;
     bool hasDynamic = false;
+    Status statusCopy;
     {
         std::lock_guard lock(s_mutex);
+        statusCopy = s_status;
         dllPathStr = s_status.LoadedDllPath;
         hasSm75 = s_status.HasSm75Support;
         is3101 = s_status.Is3101Runtime;
@@ -431,7 +479,7 @@ bool WriteCompanionIni()
                      wstring_to_string(iniPath.wstring()));
             return false;
         }
-        iniFile << GenerateIniContent(hasSm75, is3101, hasDynamic);
+        iniFile << WithSdli043Keys(GenerateIniContent(hasSm75, is3101, hasDynamic), statusCopy);
         iniFile.close();
         if (!iniFile)
             throw std::runtime_error("Could not finish writing dlssg_sm86.ini");
@@ -710,6 +758,7 @@ void TrySetup()
     s_status.Variant = DetectModVariant(dllPath, &s_status.ModName, &s_status.ModVersion);
     s_status.HasDynamicMfgSupport = (s_status.Variant == ModVariant::SilyNoMeta) && HasDynamicMfgSupport(dllPath);
     s_status.LiveControlSupported = (s_status.Variant == ModVariant::SilyNoMeta);
+    NoteRouteFiles(s_status);
 
     LOG_INFO("AmpereMfgLoader: Located binary at {}, Mod: {} (Variant: {}), HasSm75Support: {}, Is3101Runtime: {}, "
              "HasDynamicMfgSupport: {}",
@@ -740,8 +789,9 @@ void TrySetup()
         }
         else
         {
-            iniFile << GenerateIniContent(s_status.HasSm75Support, s_status.Is3101Runtime,
-                                          s_status.HasDynamicMfgSupport);
+            iniFile << WithSdli043Keys(
+                GenerateIniContent(s_status.HasSm75Support, s_status.Is3101Runtime, s_status.HasDynamicMfgSupport),
+                s_status);
             iniFile.close();
             if (!iniFile)
                 throw std::runtime_error("Could not finish writing dlssg_sm86.ini");

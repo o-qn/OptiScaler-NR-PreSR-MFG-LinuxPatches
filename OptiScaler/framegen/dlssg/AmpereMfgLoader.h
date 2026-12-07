@@ -43,6 +43,8 @@ struct Status
     std::wstring GameDlssgPath;        // nvngx_dlssg.dll NGX loads for the game; empty until NGX init
     std::string GameDlssgVersion;      // Its file version (e.g. "3.7.10"); empty when unread
     bool GameDlssgGenerationA = false; // Pre-310 runtime, which sdli1995 0.4.1+ does not take over
+    bool SrFilesFound = false;         // dlssg_sm86\sr\ snippet + kernel pack beside the mod (sdli1995 0.4.3 SR route)
+    bool RrFilesFound = false;         // dlssg_sm86\rr\ snippet + kernel pack beside the mod (sdli1995 0.4.3 RR route)
 };
 
 #pragma pack(push, 1)
@@ -248,84 +250,11 @@ inline std::string FormatIniContent(int maxFrames, const std::string& kernelImg,
     return ss.str();
 }
 
-/// Maps OptiScaler's DLSS-G mode ("Quality" / "Performance") to dlssg_sm86 0.4.3+ [DLSSG] Mode.
-inline std::string ResolveDlssgIniMode(const std::string& dlssgMode)
-{
-    if (dlssgMode == "Performance" || dlssgMode == "performance" || dlssgMode == "Perf" || dlssgMode == "perf")
-        return "Performance";
-    return "Quality";
-}
+/// The [DLSSG] Optimized tier written to dlssg_sm86.ini: 0..3, anything else is written as 1 (the mod's default).
+inline int ValidOptimized(int optimized) { return (optimized >= 0 && optimized <= 3) ? optimized : 1; }
 
-/// Maps OptiScaler's SR acceleration tier ("Off" / "Precision" / "Performance") and preset override
-/// ("Auto" / "M" / "L") to dlssg_sm86 0.4.3+ [SuperResolution] Mode.
-inline std::string ResolveSuperResolutionIniMode(const std::string& srMode, const std::string& srPreset)
-{
-    const bool isPrecision = (srMode == "Precision" || srMode == "precision" || srMode == "INT8" || srMode == "int8" ||
-                              srMode == "Auto-INT8" || srMode == "auto-int8");
-    const bool isPerf = (srMode == "Performance" || srMode == "performance" || srMode == "Perf" || srMode == "perf" ||
-                         srMode == "Auto-PERF" || srMode == "auto-perf");
-    const bool isM = (srPreset == "M" || srPreset == "m");
-    const bool isL = (srPreset == "L" || srPreset == "l");
-
-    if (isM)
-        return isPerf ? "M-PERF" : isPrecision ? "M-INT8" : "M-FP16";
-    if (isL)
-        return isPerf ? "L-PERF" : isPrecision ? "L-INT8" : "L-FP16";
-    if (isPerf)
-        return "Auto-PERF";
-    if (isPrecision)
-        return "Auto-INT8";
-    return "Off";
-}
-
-/// Maps OptiScaler's RR acceleration tier ("Off" / "Precision" / "Performance") to dlssg_sm86 0.4.3+
-/// [RayReconstruction] Mode ("Off" / "Mixed" / "Performance").
-inline std::string ResolveRayReconstructionIniMode(const std::string& rrMode)
-{
-    if (rrMode == "Performance" || rrMode == "performance" || rrMode == "Perf" || rrMode == "perf")
-        return "Performance";
-    if (rrMode == "Precision" || rrMode == "precision" || rrMode == "Mixed" || rrMode == "mixed")
-        return "Mixed";
-    return "Off";
-}
-
-/// Validates and normalizes dlssg_sm86 0.4.3+ [Debug] ToggleOfficialKey.
-/// Returns "" when disabled ("Off" / "None" / "0" / empty) or invalid (contains whitespace/control chars).
-inline std::string ResolveToggleOfficialKey(const std::string& rawKey)
-{
-    size_t start = 0;
-    while (start < rawKey.size() && (rawKey[start] == ' ' || rawKey[start] == '\t'))
-        ++start;
-    size_t end = rawKey.size();
-    while (end > start && (rawKey[end - 1] == ' ' || rawKey[end - 1] == '\t'))
-        --end;
-
-    if (start >= end)
-        return "";
-
-    std::string token = rawKey.substr(start, end - start);
-    std::string lower = token;
-    for (char& c : lower)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-    if (lower == "off" || lower == "none" || lower == "0" || lower == "false" || lower == "auto")
-        return "";
-
-    if (token.size() > 24)
-        return "";
-
-    for (unsigned char c : token)
-    {
-        if (c <= 0x20 || c >= 0x7F || c == '=' || c == ';' || c == '[' || c == ']')
-            return "";
-    }
-
-    return token;
-}
-
-/// Formats dlssg_sm86.ini content with 0.3.x/0.4.x specification ([General], [FrameGeneration] Optimized 0-3,
-/// MaxGeneratedFrames up to 5, [DLSSG], [SuperResolution], [RayReconstruction], [Compatibility] Preset,
-/// SpoofArchToGame, DynamicMFG/DynamicTargetFPS).
+/// Formats dlssg_sm86.ini content with 0.3.x specification ([General], [FrameGeneration] Optimized 0-3,
+/// MaxGeneratedFrames up to 5, [Compatibility] Preset, SpoofArchToGame, DynamicMFG/DynamicTargetFPS).
 /// In internal mode (internalModeActive) or on Turing hardware (realArch == 0x160), auto/absent
 /// SpoofArchToGame resolves to 0: prevents dlssg_sm86.dll from spoofing architecture to Ada for direct
 /// NGX Super Resolution models (which crashes with illegal instruction CTD on SM75). Explicit 1/0 is
@@ -335,10 +264,7 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
                                        const std::string& router = "Auto", int logLevel = 1,
                                        const std::string& spoofArch = "Auto", bool dynamicMfg = false,
                                        float dynamicTargetFps = 0.0f, bool hasDynamicMfgSupport = false,
-                                       bool internalModeActive = false, uint32_t realArch = 0,
-                                       const std::string& dlssgMode = "Quality", const std::string& srMode = "Off",
-                                       const std::string& srPreset = "Auto", const std::string& rrMode = "Off",
-                                       bool debugHud = false, const std::string& toggleOfficialKey = "")
+                                       bool internalModeActive = false, uint32_t realArch = 0)
 {
     // Clamping of MaxGeneratedFrames for 0.3.x: 1 to 5 (5 = 6X)
     if (maxFrames <= 0 || maxFrames > 5)
@@ -363,12 +289,9 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
     else if (validPreset == "c")
         validPreset = "C";
 
-    int validOptimized = (optimized >= 0 && optimized <= 3) ? optimized : 1;
+    int validOptimized = ValidOptimized(optimized);
     int validHwBilinear = (hwBilinear == 1) ? 1 : 0;
     int validLogLevel = (logLevel >= 0 && logLevel <= 3) ? logLevel : 1;
-    const std::string validDlssgMode = ResolveDlssgIniMode(dlssgMode);
-    const std::string validSrMode = ResolveSuperResolutionIniMode(srMode, srPreset);
-    const std::string validRrMode = ResolveRayReconstructionIniMode(rrMode);
 
     std::ostringstream ss;
     ss << "; DLSSG SM86 configuration. Restart the game after changing this file.\n";
@@ -392,12 +315,7 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
     ss << "\n";
     ss << "[DLSSG]\n";
     ss << "Optimized=" << validOptimized << "\n";
-    ss << "Preset=" << validPreset << "\n";
-    ss << "Mode=" << validDlssgMode << "\n\n";
-    ss << "[SuperResolution]\n";
-    ss << "Mode=" << validSrMode << "\n\n";
-    ss << "[RayReconstruction]\n";
-    ss << "Mode=" << validRrMode << "\n\n";
+    ss << "Preset=" << validPreset << "\n\n";
     ss << "[Compatibility]\n";
     ss << "Preset=" << validPreset << "\n";
     ss << "Router=" << validRouter << "\n";
@@ -417,16 +335,6 @@ inline std::string FormatIniContent030(int maxFrames, int optimized = 1, const s
     ss << "[Runtime]\n";
     ss << "Mode=Bundled\n";
     ss << "CacheDirectory=\n";
-
-    const std::string validToggleKey = ResolveToggleOfficialKey(toggleOfficialKey);
-    if (debugHud || !validToggleKey.empty())
-    {
-        ss << "\n[Debug]\n";
-        if (debugHud)
-            ss << "DebugHud=1\n";
-        if (!validToggleKey.empty())
-            ss << "ToggleOfficialKey=" << validToggleKey << "\n";
-    }
 
     return ss.str();
 }

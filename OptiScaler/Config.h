@@ -640,6 +640,7 @@ class Config
 
     // NVAPI Override
     CustomOptional<bool> DisableFlipMetering { false };
+    CustomOptional<bool> DisableOTA { false };
 
     // Spoofing
     CustomOptional<bool, SoftDefault> DxgiSpoofing { true };
@@ -700,24 +701,6 @@ class Config
        // 3=fastest lossy
     CustomOptional<std::string, NoDefault>
         FGDLSSGAmpereMfgPreset; // 0.4.0+: UI recomposition / FG Lite preset: Auto / A / B / C
-    CustomOptional<std::string> FGDLSSGAmpereMfgDlssgMode {
-        "Quality"
-    }; // 0.4.3+: DLSS-G mode: Quality (default) / Performance (INT8 2:4 sparse)
-    CustomOptional<std::string> FGDLSSGAmpereMfgSrMode {
-        "Off"
-    }; // 0.4.3+: DLSS SR INT8 acceleration tier: Off (default) / Precision / Performance
-    CustomOptional<std::string> FGDLSSGAmpereMfgSrPreset {
-        "Auto"
-    }; // 0.4.3+: DLSS SR preset override via dlssg_sm86: Auto / M / L
-    CustomOptional<std::string> FGDLSSGAmpereMfgRrMode {
-        "Off"
-    }; // 0.4.3+: DLSS RR INT8 acceleration tier: Off (default) / Precision (Mixed) / Performance
-    CustomOptional<bool> FGDLSSGAmpereMfgDebugHud {
-        false
-    }; // 0.4.3+: Unified two-row Debug HUD ([Debug] DebugHud=1): SR/RR ms + DLSS-G ms & cadence strip
-    CustomOptional<std::string> FGDLSSGAmpereMfgToggleOfficialKey {
-        "Off"
-    }; // 0.4.3+: Frame-boundary hot-switch hotkey ([Debug] ToggleOfficialKey=<key>): Off / F9..F12 / Pause / etc.
     CustomOptional<std::string, NoDefault>
         FGDLSSGAmpereMfgSpoofArchToGame; // 0.3.3: Streamline/Game arch spoofing: auto / 1 / 0
     CustomOptional<int> FGDLSSGAmpereMfgLogLevel {
@@ -728,8 +711,13 @@ class Config
     // External FG + RTX 20/30 unlocker: refuse the game's own XeSS-FG context so it cannot take the swapchain from
     // DLSS-G (FG-LSA-EXTERNAL-MFG-NO-FEATURE-CREATE.md). auto = on.
     CustomOptional<bool> FGDLSSGAmpereMfgBlockGameXeFG { true };
-    // Linux External FG: auto-scale Vulkan swapchain minImageCount (4-7 for 2X-6X MFG) and prefer OPAQUE alpha.
-    CustomOptional<bool> FGDLSSGLinuxSwapchainBoost { true };
+    // sdli1995 0.4.3+ (AmpereMfgSdli043.h): written to dlssg_sm86.ini only for a build that states 0.4.3 or newer.
+    // SR / RR modes are written only when OptiScaler\dlssg_sm86\dlssg_sm86\sr|rr\ exist. Startup-only.
+    CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgFgKernelMode; // Quality (default) / Performance
+    CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgSrMode;       // Off (default) / Auto-INT8 / Auto-PERF / ...
+    CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgRrMode;       // Off (default) / Mixed / Performance
+    CustomOptional<bool> FGDLSSGAmpereMfgDebugHud { false };             // mod's in-game HUD
+    CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgToggleOfficialKey; // INT8 <-> FP16 key; unset = none
     // Linux / vkd3d-proton D3D12 CuModule bridge for DLSS-G (FG-LINUX-DLSSG-CUMODULE-BRIDGE.md). auto = on; false
     // turns off both the CuModule functions and the Cubin retarget wrapper. Read when the game queries NVAPI: restart.
     CustomOptional<bool> FGDLSSGLinuxCuModuleBridge { true };
@@ -747,6 +735,9 @@ class Config
         true
     }; // Sideload nvsmooth30.dll from OptiScaler directory on RTX 30 (SM86) cards
     CustomOptional<FGOutput> FGOutput { FGOutput::NoFG };
+    // The INI's FGOutput text when FGInput=nvngxfg skipped it and it names an FG output (empty otherwise). Not saved;
+    // DllMain warns from it (FG-NVNGXFG-OUTPUT-IGNORED-WARNING.md).
+    std::string FGOutputIgnoredByNvngx;
     CustomOptional<FGNvngxReplacement> FGNvngxReplacement { FGNvngxReplacement::None };
     CustomOptional<bool> FGDrawUIOverFG { false };
     CustomOptional<bool> FGUIPremultipliedAlpha { true };

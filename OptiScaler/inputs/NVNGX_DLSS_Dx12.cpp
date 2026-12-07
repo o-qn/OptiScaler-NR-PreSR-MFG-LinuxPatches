@@ -26,7 +26,6 @@
 #include <hooks/D3D12_Hooks.h>
 #include <hooks/Reflex_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
-#include <nvapi/NvApiCuModuleBridge.h>
 
 #include <dxgi1_4.h>
 #include <shared_mutex>
@@ -94,7 +93,6 @@ static NVSDK_NGX_Result CommitDlssgEvaluationResult(NVSDK_NGX_Result result, int
     if (result == NVSDK_NGX_Result_Success)
     {
         State::Instance().dlssgDetectedInterpolationCount = submittedFrameCount;
-        NvApiCuModuleBridge::NoteActiveDlssgGeneratedFrames(submittedFrameCount);
         ReflexHooks::setDlssgFrameCount(submittedFrameCount);
         if (overrideGeneration.has_value())
             StreamlineHooks::acceptDlssgOverrides(overrideGeneration.value());
@@ -522,11 +520,11 @@ static NVSDK_NGX_Result ShutdownDx12(ID3D12Device* requestedDevice)
         const auto stopDevice = NVNGXProxy::D3D12_Shutdown1();
         // Choose exactly one entry point, including runtimes exposing only one variant.
         if (requestedDevice && stopDevice)
-            result = stopDevice(requestedDevice);
+            result = NgxDriverShutdown::Call(stopDevice, requestedDevice);
         else if (stop)
             result = stop();
         else if (stopDevice)
-            result = stopDevice(requestedDevice);
+            result = NgxDriverShutdown::Call(stopDevice, requestedDevice);
         else
             result = NVSDK_NGX_Result_Fail;
         if (NVSDK_NGX_FAILED(result))
@@ -1007,14 +1005,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
                 LOG_INFO("D3D12_ReleaseFeature result for ({0}): {1:X}", handleId, (UINT) result);
 
             if (result == NVSDK_NGX_Result_Success)
-            {
-                if (HandleToFeature.Read(handleId).feature == NVSDK_NGX_Feature_FrameGeneration)
-                {
-                    State::Instance().dlssgDetectedInterpolationCount = 0;
-                    NvApiCuModuleBridge::NoteActiveDlssgGeneratedFrames(0);
-                }
                 HandleToFeature.Forget(handleId);
-            }
             return result;
         }
         else
@@ -1406,7 +1397,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCom
         {
             // Report FG as disabled
             State::Instance().dlssgDetectedInterpolationCount = 0;
-            NvApiCuModuleBridge::NoteActiveDlssgGeneratedFrames(0);
             ReflexHooks::setDlssgFrameCount(0);
         }
     }
