@@ -11,7 +11,7 @@
 // same release, keep the modular verification, and keep pruning sr/ and xefg/ (architecture rule 4).
 //
 // Validates:
-// 1. package_release.ps1 and package_release.yml fetch exactly one tag, the same one, currently 0.4.3.
+// 1. package_release.ps1 and package_release.yml fetch exactly one tag, the same one, currently 0.4.3-bugfix2.
 // 2. No message still names a different 0.4.N release than the pinned one.
 // 3. The script still requires backend / kernels / runtime and prunes sr / xefg.
 // 4. The mod's MIT licence (sdli1995 0.4.2+) ships beside its DLLs: the source LICENSE.md when present, otherwise the
@@ -46,7 +46,7 @@ int main()
     const std::string script = ReadFile("package_release.ps1");
     const std::string workflow = ReadFile(".github/workflows/package_release.yml");
     const std::string addon = ReadFile("package_sm86_srrr_addon.ps1");
-    const std::regex tag("origin tags/([0-9.]+)");
+    const std::regex tag("origin tags/([0-9.]+(?:-[A-Za-z0-9]+)?)");
 
     // Test 1
     const auto scriptTags = Matches(script, tag);
@@ -54,11 +54,11 @@ int main()
     assert(scriptTags.size() == 1 && workflowTags.size() == 1);
     assert(scriptTags == workflowTags && "script and workflow must pin the same dlssg_for_sm86 release");
     const std::string pinned = *scriptTags.begin();
-    assert(pinned == "0.4.3");
+    assert(pinned == "0.4.3-bugfix2");
     std::printf("Test 1 PASS: both release paths pin dlssg_for_sm86 %s\n", pinned.c_str());
 
     // Test 2
-    const std::regex release("(0\\.4\\.[0-9]+)");
+    const std::regex release("(0\\.4\\.[0-9]+(?:-[A-Za-z0-9]+)?)");
     for (const auto* text : { &script, &workflow, &addon })
         for (const auto& version : Matches(*text, release))
             assert(version == pinned && "a message names a different release than the pinned tag");
@@ -91,7 +91,7 @@ int main()
     // Test 5
     {
         std::smatch m;
-        assert(std::regex_search(addon, m, std::regex("\\[string\\]\\$ModVersion = '([0-9.]+)'")));
+        assert(std::regex_search(addon, m, std::regex("\\[string\\]\\$ModVersion = '([0-9.]+(?:-[A-Za-z0-9]+)?)'")));
         assert(m[1].str() == pinned && "the add-on must take the pinned release");
         assert(addon.find("releases/download/$ModVersion") != std::string::npos);
         assert(addon.find("dlssg-release-$ModVersion-x64.zip") != std::string::npos);
