@@ -334,8 +334,8 @@ std::string GenerateIniContent(bool hasSm75Support, bool is3101Runtime, bool has
 
     if (onLinux && configuredFrames == 1 && !dynamicMfg)
     {
-        LOG_INFO("AmpereMfgLoader: On Linux/Proton with 2X FG (configured max frames 1); SetFlipConfig is stubbed in "
-                 "NvApiHooks to enable clean native 2X FG");
+        LOG_INFO("AmpereMfgLoader: On Linux/Proton with 2X FG (configured max frames 1); NvApiHooks keeps the "
+                 "SetFlipConfig stub for native 2X unless [NvApi] LinuxFlipConfigStub=false");
     }
 
     std::string kernelImg = cfg->FGDLSSGAmpereMfgKernelImage.value_or("Auto");
@@ -401,11 +401,11 @@ static std::string WithSdli043Keys(const std::string& ini, const Status& status)
     if (AmpereMfgSdli043::NormalizeRrMode(wanted.RrMode) != options.RrMode)
         LOG_WARN("AmpereMfgLoader: RR mode {} needs dlssg_sm86\\rr\\ (SR/RR add-on); writing Off", wanted.RrMode);
     const int optimized = cfg->FGDLSSGAmpereMfgOptimized.value_or(1);
-    if (AmpereMfgStatusText::FgKernelModeStallsFirstStart(options.FgKernelMode, optimized))
+    if (AmpereMfgStatusText::FgKernelModeStallsFirstStart(status, options.FgKernelMode, optimized))
         LOG_WARN(
             "AmpereMfgLoader: FG kernel mode Performance with Optimized {}: the mod's first DLSS-G feature of this "
             "session can stall the game 20-35 s (failed kernel launch, DLSS-G 0xBAD00002), then it recovers; "
-            "Quality avoids it",
+            "Quality or sdli1995 0.4.3-bugfix2 avoids it",
             AmpereMfgLoader::ValidOptimized(optimized));
     else if (!AmpereMfgStatusText::FgKernelModeApplies(optimized))
         LOG_INFO("AmpereMfgLoader: Optimized 0 (stock kernels): the mod ignores FG kernel mode {}",

@@ -59,15 +59,4 @@ struct CreateCubinShaderParamsV2
 // or nullptr if the caller should proceed with normal NVAPI dispatch.
 void* TryResolveInterface(unsigned int InterfaceId, PFN_NvApi_QueryInterface origQueryInterface);
 
-// Linux External FG native Reflex FPS limiter (via NvAPI_D3D_SetSleepMode minimumIntervalUs).
-// 0 disables the cap and restores the game's requested minimumIntervalUs.
-void SetReflexBaseFpsLimit(float fps);
-float GetReflexBaseFpsLimit();
-bool IsReflexSleepHookActive();
-
-// Telemetry & active DLSS-G multiplier tracking for live Linux External FG Vulkan swapchain boost.
-void NoteActiveDlssgGeneratedFrames(int generatedFrames);
-int GetActiveDlssgGeneratedFrames();
-void NoteLinuxSwapchainImages(uint32_t imageCount, bool boosted);
-void GetLinuxSwapchainStatus(uint32_t& outImageCount, bool& outBoosted);
 } // namespace NvApiCuModuleBridge

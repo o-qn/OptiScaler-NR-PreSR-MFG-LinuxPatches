@@ -76,7 +76,7 @@ description: Architecture, frame generation, and safety rules for OptiScaler
         - Mandatory post-staging modular integrity assertions in packaging script and workflow pre-checks (`version.dll`, `sm86_backend.dll`, `fg_kernels.dll`, `nvngx_dlssg.dll`).
         - Dual-compatibility INI formatting supporting both 0.3.x (`[General]`, `[FrameGeneration]`) and 0.4.0 (`[DLSSG]`, `Engine=DLSS`, `Preset=C` FG Lite).
         - **sdli1995 release pin and licence (verified in-game, TLOU2 on Windows, 0.4.2):**
-          - `package_release.ps1` and `package_release.yml` fetch the same `tags/<version>`; `tests/sm86_packaging_pin_unit.cpp` asserts it. Bump both together when a new release is adopted.
+          - `package_release.ps1` and `package_release.yml` pin the same release **zip** and SHA-256 (`$Sm86ModVersion` / `$Sm86ReleaseSha256`, currently `0.4.3-bugfix2`), check the hash before extracting, and never fetch a git tag: since 0.4.3-bugfix the tags keep the previous build's DLLs, so a tag fetch ships stale binaries. `package_sm86_srrr_addon.ps1` pins the same version and hash (bugfix releases have no `.sha256` and no `manifest.json`). `tests/sm86_packaging_pin_unit.cpp` asserts all three. Bump them together when a new release is adopted.
           - The mod is MIT since 0.4.2: `OptiScaler/dlssg_sm86/LICENSE.md` must ship. The source folder's `LICENSE.md` is preferred; the git tag has none, so `Licenses/dlssg_for_sm86_LICENSE.md` is the fallback, and packaging stops without either.
           - The mod's version is read from the binary only (`DetectModVariant`, `Status::ModVersion`); never add a version literal. Gates for removed options use `IsSdli1995AtLeast041`.
           - Never ship `dlssg_sm86ini_Configurator.html`: `AmpereMfgLoader` rewrites `dlssg_sm86.ini` on every start.
@@ -89,7 +89,8 @@ description: Architecture, frame generation, and safety rules for OptiScaler
           - `[DLSSG] Mode=Performance` (FG kernels) stalls the first DLSS-G feature of each game session 20–35 s (mod `launch_failed` at source RVA `0x693270`, DLSS-G `0xBAD00002`), then recovers. Reproduced with the standalone mod and no OptiScaler, so it is the mod's bug: OptiScaler only warns (amber menu note, INI comment, `LOG_WARN`; `FgKernelModeStallsFirstStart`). Keep `Quality` the default; never try to work around it in OptiScaler.
           - **FG Kernel Mode needs `[DLSSG] Optimized` 1–3 (verified in-game, TLOU2 on Windows, menu check on v0.10.6):** the failing launch is the mod's accelerated `Kernel_DownsampleRGBAndEstimateUIFused`. `Optimized=0` is the mod's stock tier: none of its FG kernels run, `Mode` is ignored and the stall never happens (seen with 1 and 2). `AmpereMfgOptimized` only writes the mod's own key; there is no duplicate kernel setting in OptiScaler.
             - The menu greys "FG Kernel Mode" at Optimized 0 with `FgKernelModeIgnoredText`. The stored value is kept and still written, so never drop or rewrite it there.
-            - The stall note, `LOG_WARN` and INI comment need Performance **and** Optimized 1–3: always decide through `FgKernelModeApplies` / `FgKernelModeStallsFirstStart(mode, optimized)`, which use `AmpereMfgLoader::ValidOptimized` (the tier the INI writer writes). Never compare the raw config value.
+            - The stall note, `LOG_WARN` and INI comment need Performance **and** Optimized 1–3: always decide through `FgKernelModeApplies` / `FgKernelModeStallsFirstStart(status, mode, optimized)`, which use `AmpereMfgLoader::ValidOptimized` (the tier the INI writer writes). Never compare the raw config value.
+            - **Fixed in 0.4.3-bugfix2 (verified in-game, TLOU2 on Windows, Performance + Optimized 3, v0.10.10):** the fix is in the mod's backend. `FgKernelStallFixed` (0.4.3-bugfix2+ or 0.4.4+, read from the proxy through `ModBugfixNumber`, since `CompareModVersion` ignores suffixes) turns the note and `LOG_WARN` off; 0.4.3 and 0.4.3-bugfix keep them. The version comes from `dlssg_sm86.dll`: a 0.4.3 proxy beside a bugfix2 backend still warns. Doc section 8.
           - Documentation: `docs/issues/FG/FG-AMPERE-MFG-SDLI1995-043-UPDATE.md`. Associated test: `tests/sdli1995_043_ini_unit.cpp`.
       - Associated tests:
         - `tests/dlssg_sm86_ini_smoke.cpp`
@@ -173,8 +174,15 @@ description: Architecture, frame generation, and safety rules for OptiScaler
      - **RSYNC log throttle (`StreamlineHooks::streamlineLogCallback`):** Linux only. After 5 lines, Streamline's per-frame `RSYNC: setDynamicMFGParams failed` / `setReflexTiming failed` errors go only to the game's callback, not OptiScaler's log.
      - **Licence:** `Licenses/dlssg-open_LICENSE.md` stays in `package_release.ps1` `$licMap`.
      - **Proton-side hangs are not the bridge:** Proton-CachyOS 11.0-20261015 hangs after DLSS-G recreates the swapchain (`winevulkan` `signaller_worker` timeout, rule §9). The known-good builds are GE-Proton10-34 with `WINEDLLOVERRIDES="nvml=d"` (driver 580) and Wineland / Salkim 11.0-20261127 (driver 620). Do not "fix" this in OptiScaler.
-     - **Not merged:** o-qn's External-mode Reflex cap (it conflicts with rule §8) and the Vulkan swapchain boost. Each needs its own review.
+     - **Not merged:** o-qn's External-mode Reflex cap (it conflicts with rule §8). Their Vulkan swapchain boost ([PR #54](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/54)) was closed by the author: it only offset the bursts of the `SetFlipConfig` stub below and added nothing once the stub was off.
      - Documentation: `docs/issues/FG/FG-LINUX-DLSSG-CUMODULE-BRIDGE.md`. Associated test: `tests/nvapi_cumodule_bridge_unit.cpp`.
+   - **Linux `SetFlipConfig` stub only where it is needed (verified in-game on Linux: The Witcher 3 4X, RTX 40 unlocker, by the issue reporter on 0.10.7-pre2 / 0.10.9-pre2; Cyberpunk 4X / 5X, RTX 20/30 unlocker in External mode with `false`, by o-qn; [DLSS Unlocked #77](https://github.com/ShyVortex/DLSS-Unlocked/issues/77), [PR #57](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/57))**:
+     - **Why:** dxvk-nvapi has no `NvAPI_D3D12_SetFlipConfig`. An `NVAPI_OK` stub makes Streamline 2.14+ believe the driver meters the generated frames, so it stops spacing them and 3X+ arrives in bursts (The Witcher 3 4X: p99 21.9 → 12.0 ms, frames under 2 ms 27 % → 0 % without it). Streamline 2.9 paces itself either way.
+     - **Rule:** both branches of `hkNvAPI_QueryInterface` (External FG and the Linux non-External one) decide only through `LinuxFlipConfigStubWanted` → `LinuxFlipConfigPolicy::StubWhenMissing` + `ModRunsNative2X` (`OptiScaler/nvapi/LinuxFlipConfigPolicy.h`). A real driver function is always returned first; `DisableFlipMetering` still hands out the stub before the Linux branch.
+     - `[NvApi] LinuxFlipConfigStub`: `auto` = stub only while the RTX 20/30 mod runs a fixed 2X (`AmpereMfgMaxFrames=1`, no dynamic MFG), the case `3c6fe874` added it for and nobody has retested; `true` / `false` are absolute in both branches. Read at `QueryInterface` time (restart), no menu control.
+     - Never hand out the stub by default again, and never answer `NvAPI_D3D_SetReflexSync` with a stub: Streamline sent it only empty values and pacing stayed bad (run B, removed in `6f10bfcc`).
+     - Open: the pre3 External `auto` default with a stock INI, and native 2X with the mod without the stub. If 2X interpolates, `auto` can drop the exception.
+     - Documentation: `docs/issues/FG/FG-LINUX-SL214-MFG-PACING.md`. Associated test: `tests/linux_flipconfig_policy_unit.cpp`.
 
 5. **Permanent Workflow Branches & Integration Lifecycle**:
    - **`merge-upstream` (Permanent Branch)**:
@@ -239,6 +247,14 @@ description: Architecture, frame generation, and safety rules for OptiScaler
        - `passClamp` allocation for the halo filter (`DlssNr_Common::NeedsPassClamp`) only creates a texture; it must never rebuild models. `depthSmall` / `motionSmall` stay **out** of the `altSurfaces` swap set (guide formats do not follow colour format) and are released only on resolution/placement change or `ReleaseResources()`.
        - Documentation: `docs/issues/NR/NR-UPSTREAM-MERGE-6125A75.md`.
        - Associated tests: `tests/nr_halo_dx12_unit.cpp`, `tests/nr_history_rejection_unit.cpp`, `tests/nr_motion_scale_unit.cpp`, `tests/nr_ini_keys_unit.cpp`.
+     - **NR "Re-apply previous change" for later passes (DX12 verified in-game, The Last of Us Part II on Windows, v0.10.9-pre1; Vulkan unit tests only; upstream wilsjo2 `4016cd4b`)**:
+       - `[DlssNr] Pass{N}Reapply` (N ≥ 2, default false) and `ReapplyGain` (default 0.81, clamped 0..2, non-finite gives 0.81). Decide only through `PassReapplies` / `ReapplyGain` / `ReapplyRun` (`OptiScaler/dlssnr/PassProfiles.h`); pass 1 never re-applies.
+       - A run of `r` re-applying passes is **one** dispatch of `dlssnr_reapply` (`DlssNrMode_Reapply = 131`): `saturate(out_m + r*gain*(out_m - in_m))`, written into the other ping-pong texture. `DlssNrConstants.WhitePoint` carries the gain: never reorder `Mode, WhitePoint, Width, Height`, they match the shader cbuffer.
+       - A re-applying pass has no NGX feature and counts as ready. On DX12 its old feature is retired through `RetryAfterFailure` and `TuningMatchesFeature` skips it, so ticking re-apply never rebuilds a model pass; moving the gain never rebuilds anything.
+       - The between-pass clamp runs only before a **model** pass, and its cached slot is picked by the answer texture (`finalAnswer == nr.output ? 0 : 1`), never by `pass % 2`: re-applied passes break the alternation.
+       - Vulkan: toggling re-apply goes through the drained rebuild (sentinel built profile, `vkDeviceWaitIdle`); `kSlotsPerFrame` is 48. Never lower it.
+       - Only the shared-chain hunks were ported. Upstream's pass borrowing (`NrPassBorrow`), NVFP4 models and independent-pass chain are not in the fork; bring them in as separate steps.
+       - Documentation: `docs/issues/NR/NR-UPSTREAM-REAPPLY-PORT.md`. Associated test: `tests/nr_reapply_unit.cpp`.
      - **Direct NR Runtime After `FAIL_OutOfDate` Is Refused on Windows Only (Linux verified in-game, Metro 2033 Redux)**:
        - On Windows, NGX `FAIL_OutOfDate` for feature 18 must never fall through to the direct compatibility runtime: forcing it there hung the GPU until reboot ([DLSS Unlocked #60](https://github.com/ShyVortex/DLSS-Unlocked/issues/60), driver 576.88).
        - On Wine/Proton the refusal must **never** apply: the Linux driver's NGX has no NR feature and always answers `FAIL_OutOfDate`, so `DlssNr::CompatibilityRuntime` is the only NR path (`dec66857` broke NR on Linux in v0.9.80–v0.9.81; fixed in `6a7ad0ec`).
@@ -409,6 +425,26 @@ description: Architecture, frame generation, and safety rules for OptiScaler
        - `state.WAR_xefgRequestFGToggle` guarded with `!XeMfgLoader::EnabledForSession()`, and `state.fgChanged = true;` never set in multiplier slider callback. Live adjustments via `SetNumInterpolatedFrames` must never call `Deactivate()`, `SetEnabled: false`, or pause presentation for 10 frames.
        - **Never call into the FG runtime from the overlay menu (verified in-game, DLSS Unlocked #57)**: the menu is drawn inside the real swapchain's Present, which XeFG issues from its own Present while `FGHooks::FGPresent` holds `fg->Mutex`. Menu multiplier changes must use `IFGFeature::RequestInterpolatedFrameCount`; `XeFG_Dx12` queues the value in `_pendingInterpolationCount` and applies it at the top of `XeFG_Dx12::Present()` on the game's present thread. `SetInterpolatedFrameCount` must not take `fg->Mutex` (non-recursive; `f904ab52` deadlocked). The synchronous Streamline `slDLSSGSetOptions` path is unaffected.
          - Documentation: `docs/issues/FG/FG-XEFG-MENU-MULTIPLIER-FREEZE.md`. Associated test: `tests/xefg_menu_multiplier_queue_unit.cpp`.
+     - **Source=OptiScaler controls: Off, Force UI Recomposition, Dynamic MFG (verified in-game by the maintainer, v0.10.9-pre4; Force UI Recomposition only partly effective)**:
+       - All three apply only while XeMFG runs with `Source=OptiScaler`. With `Source=Game` the game owns the multiplier, its on/off and its hudless tags: never extend them there.
+       - **Off** (`OptiScaler/framegen/xefg/XeMfgOffPolicy.h`):
+         - The multiplier slider starts at Off only when XeMFG owns on/off (`ownsOnOff`).
+         - Off sets `FGEnabled` as a volatile value; `EvaluateState` deactivates XeFG. Never use the count-0 warm passthrough for it: on Upscaler input `EvaluateState` re-activates an inactive XeFG every frame.
+         - Off is session-only: never save it; `MaxInterpolatedFrames` stays 1..5. Off never touches the saved count, the ceiling patch or the frame count.
+       - **Force UI Recomposition** (`[XeMFG] ForceUIRecomposition`, `OptiScaler/framegen/xefg/XeMfgUiPolicy.h`):
+         - XeFG recomposes the UI only from a hudless image or a UI texture; on this source HUDFix is the only hudless source. It reduces UI flicker but does not remove it (maintainer, HUDFix Limit 1–3).
+         - `XeMfgLoader::SyncUiRecomposition` forces `FGHUDFix` and `FGXeFGUIComposition` on and `FGHUDFixExtended` off, all volatile. Unchecking restores the user's values from `value_for_config()`. Never write them as saved values.
+         - It runs at the top of `XeFG_Dx12::EvaluateState`, where the swapchain interop is known, and acts only on a change. The menu only stores the setting.
+         - It is blocked by `DisableHUDFix` / the `DisableHudfix` quirk and on the D3D11 bridge, where a forced `FGHUDFix` would drop XeFG's backbuffer tagging.
+         - **Never offer HUDFix "Extended" in this section**: in the pre4 test it crashed the game and nearly the whole system (`e24ea737`).
+       - **Dynamic MFG** (`[XeMFG] DynamicMFG`, `DynamicTargetFps`; `OptiScaler/framegen/xefg/XeMfgDynamicPolicy.h`):
+         - Picks the fewest frames in `[1, MaxInterpolatedFrames]` reaching the target, from `XeFGPacing::RenderTimeMs()` only. The target is 0 = display refresh (`Util::GetActiveRefreshRate`), never above an OptiScaler FPS limit.
+         - One step per decision, 5 % hysteresis, 1 s cooldown. Under an FPS limit a step down is a probe with backoff (5 s to 60 s): the measured time includes the limit's wait.
+         - It runs in `XeFG_Dx12::Present` right after the queued menu count, through `SetInterpolatedFrameCount`: never from the menu, never `Deactivate()`, never a ceiling-patch rewrite per change.
+         - While it runs, the slider is only the ceiling and must not write `FGXeFGInterpolationCount`: `Dispatch` would apply the ceiling for a frame. Turning it off queues the fixed count.
+         - The `XeFGPacing::SetOutputCapFps(FpsLimitSync::OutputCapFps(...))` line in `Present` stays as it is; the controller computes the cap itself.
+       - Open, not caused by these features: with Source=OptiScaler, Extra Pacing loses some FPS, and OptiScaler's FPS limit stutters where RTSS does not (doc section 7.1). The Source=Game fixes hold.
+       - Documentation: `docs/issues/FG/FG-XEMFG-OPTISCALER-SOURCE-CONTROLS.md`. Associated tests: `tests/xemfg_off_switch_unit.cpp`, `tests/xemfg_ui_recomposition_unit.cpp`, `tests/xemfg_dynamic_mfg_unit.cpp`.
      - **Upscaler GPU-Time Read Chosen by Feature Type (verified in-game, Metro 2033 Redux)**:
        - `LocalPresent` (`wrapped_swapchain.cpp`) and `FGHooks::FGPresent` must pick the argument of `IFeature::ReadUpscalerTime` / `ReadDetailedGpuTimes` through `FgGpuTimeSource::Classify` + `Resolve` (`OptiScaler/hooks/FgGpuTimeSource.h`): native D3D12 features get the D3D12 queue, D3D11 features the D3D11 context, the `Dx11wDx12` / `VkwDx12` wrappers whichever exists, anything else skips the read. Never choose by swapchain interop: a game with D3D12 NGX and a D3D11 swapchain (Metro Redux) gets a native D3D12 feature on a `Dx11wDx12` swapchain, and a D3D11 context passed to it crashed inside `d3d11` after the intro.
        - Read once per present: the GPU-time rings advance on every read.
@@ -463,6 +499,9 @@ description: Architecture, frame generation, and safety rules for OptiScaler
        - `tests/reflex_fg_count_flap_unit.cpp` (Tests 1–5)
        - `tests/fps_limit_dxvk_owner_unit.cpp` (Tests 1–3)
        - `tests/xell_game_context_limit_unit.cpp` (Tests 1–5)
+       - `tests/xemfg_off_switch_unit.cpp` (Tests 1–6)
+       - `tests/xemfg_ui_recomposition_unit.cpp` (Tests 1–7)
+       - `tests/xemfg_dynamic_mfg_unit.cpp` (Tests 1–10)
 
 9. **Linux / Proton: Vulkan Menu Overlay and Swapchain Wrapping (verified in-game, Metro 2033 Redux on Linux, v0.9.87-pre5 / pre6)**:
    - On Proton, D3D games present through DXVK / vkd3d-proton, so OptiScaler's Vulkan hooks (`Vulkan_Hooks.cpp`, `MenuOverlayVk`) also see D3D games' presents, from DXVK's / vkd3d-proton's own threads. A window resize (F11, alt-tab) reaches the window long before those layers recreate their Vulkan swapchains.
@@ -473,6 +512,12 @@ description: Architecture, frame generation, and safety rules for OptiScaler
    - **`State::vulkanCreatingSC` is per thread (`static inline thread_local`, `OptiScaler/State.h`)**:
      - `ScopedVulkanCreatingSC` sets it for the whole `vkQueuePresentKHR` / `vkCreateSwapchainKHR` hooks so that a DXGI swapchain created inside them, on the same thread, is not wrapped.
      - Never make it process-wide again: DXVK's present thread held it while the game's thread created its swapchain, so after F11 the game's swapchain took the "Vulkan is creating swapchain!" path. It was never wrapped: no `Dx11wDx12` bridge, no XeFG, no borderless quirk, and fullscreen could not be left.
+   - **The overlay submits on the queue being presented on (verified in-game, The Witcher 3 on Linux: RTX 4070 on 0.10.9-pre2 and RTX 3080 Ti on 0.10.7-pre3; [DLSS Unlocked #77](https://github.com/ShyVortex/DLSS-Unlocked/issues/77), [PR #57](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/57))**:
+     - Submitting on graphics family 0 / queue 0 raced vkd3d-proton, which drives each `VkQueue` from its own thread and holds only the present queue's lock during `vkQueuePresentKHR`: Xid 69 + Xid 32, `VK_ERROR_DEVICE_LOST` a few seconds after start.
+     - `QueuePresent` picks the queue only through `MenuOverlayVkPolicy::SubmitQueueFor` with the family from `QueueFamilyTable` (filled in `hkvkCreateDevice` via `MenuOverlayVk::RecordDeviceQueues`): unknown family or another family → skip the overlay for that frame, never fall back to queue 0.
+     - Every wait semaphore gets a wait stage; more than `MaxWaitSemaphores` skips the draw with a one-time warning. The route is logged once (`Menu overlay: present queue … -> present queue`).
+     - The owner timestamp (`_vkLastOwnerPresent`, from [PR #52](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/pull/52)) is set before the submit-queue checks, so a skipped frame never lets another swapchain take the overlay over.
+     - Documentation: `docs/issues/FG/FG-LINUX-VK-OVERLAY-PRESENT-QUEUE.md`. Associated test: `tests/vk_overlay_present_queue_unit.cpp`.
    - Debugging a hang under Proton: `winedbg` of the game's own Proton build gives Windows-side backtraces (module + offset). `protontricks` may use a mismatched Wine and fail; `eu-stack` cannot unwind Windows modules. Use `WINEPREFIX=<compatdata>/pfx "<Proton>/files/bin/wine" winedbg --command "bt all" 0x<wpid>`.
    - Not OptiScaler: a few quick F11 presses can still hang Metro 2033 Redux on Linux. It reproduces in vanilla Metro (no OptiScaler, MangoHud and Steam overlay off, Proton-CachyOS and GE-Proton, with and without fsync): Wine's `winevulkan` `signaller_worker` times out after a swapchain recreation and DXVK reports `VK_ERROR_DEVICE_LOST` (issue doc section 4.2). Do not "fix" it in OptiScaler; skipping the `Dx11wDx12` bridge's hidden D3D11 present was tried (`3077cf0b`) and reverted.
    - Documentation: `docs/issues/FG/FG-LINUX-VK-OVERLAY-RESIZE-FREEZE.md`. Associated tests: `tests/vk_overlay_resize_unit.cpp`, `tests/vulkan_creating_sc_thread_unit.cpp`.

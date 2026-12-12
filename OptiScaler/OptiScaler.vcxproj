@@ -509,6 +509,9 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\xefg\XeMfgLoader.h" />
     <ClInclude Include="framegen\xefg\XeFGPacing.h" />
     <ClInclude Include="framegen\xefg\XeFGPacingPolicy.h" />
+    <ClInclude Include="framegen\xefg\XeMfgOffPolicy.h" />
+    <ClInclude Include="framegen\xefg\XeMfgUiPolicy.h" />
+    <ClInclude Include="framegen\xefg\XeMfgDynamicPolicy.h" />
     <ClInclude Include="hooks\Advapi32_Hooks.h" />
     <ClInclude Include="hooks\Crypt32_Hooks.h" />
     <ClInclude Include="hooks\Gdi32_Hooks.h" />
@@ -608,6 +611,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="hooks\Vulkan_Hooks.h" />
     <ClInclude Include="nvapi\NvApiCuModuleBridge.h" />
     <ClInclude Include="nvapi\NvApiCuModulePolicy.h" />
+    <ClInclude Include="nvapi\LinuxFlipConfigPolicy.h" />
     <ClInclude Include="nvapi\NvApiHooks.h" />
     <ClInclude Include="nvapi\NvApiTypes.h" />
     <ClInclude Include="nvapi\external\nvapi.h" />
@@ -1011,6 +1015,12 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\dlssnr\precompile\dlssnr_denoise_first_Shader.h" />
     <None Include="shaders\dlssnr\precompile\dlssnr_denoise_first.hlsl" />
     <None Include="shaders\dlssnr\precompile\dlssnr_denoise_first_Shader.cso" />
+    <ClInclude Include="shaders\dlssnr\precompile\dlssnr_reapply_Shader.h" />
+    <ClInclude Include="shaders\dlssnr\precompile\dlssnr_reapply_Shader_Vk.h" />
+    <None Include="shaders\dlssnr\precompile\dlssnr_reapply.hlsl" />
+    <None Include="shaders\dlssnr\precompile\dlssnr_reapply_Shader.cso" />
+    <None Include="shaders\dlssnr\precompile\dlssnr_reapply_Shader_Vk.spv" />
+    <None Include="shaders\dlssnr\precompile\build_reapply.bat" />
     <ClCompile Include="shaders\dlssnr\DlssNr_Dx12_Enlarge.cpp" />
     <ClCompile Include="shaders\dlssnr\DlssNr_Dx12_Evaluate.cpp" />
     <ClCompile Include="shaders\dlssnr\DlssNr_Dx12_FinishedCompose.cpp" />

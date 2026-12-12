@@ -336,8 +336,12 @@ class Config
         CustomOptional<uint32_t, NoDefault> preset, style;
         CustomOptional<float, NoDefault> intensity, structure, tone, skin;
         CustomOptional<bool, NoDefault> autoMask;
+        // Skip the model on this pass and repeat the last model pass's change (upstream wilsjo2 4016cd4b).
+        CustomOptional<bool, NoDefault> reapply;
     };
     NrPassOverrides DlssNrPassOverrides[29]; // Existing Pass2..Pass30 INI keys remain unchanged.
+    // Gain of each re-applied pass: out = saturate(out_m + r*gain*(out_m - in_m)) for r re-applied passes.
+    CustomOptional<float> DlssNrReapplyGain { 0.81f };
 
     // Composition strengths are separate from model creation settings.
     CustomOptional<float> DlssNrTransferStrength { 1.0f };
@@ -641,7 +645,10 @@ class Config
     // NVAPI Override
     CustomOptional<bool> DisableFlipMetering { false };
     CustomOptional<bool> DisableOTA { false };
-    CustomOptional<bool> LinuxFlipConfigStub { true };
+    // Linux / vkd3d-proton SetFlipConfig stub outside External FG mode (LinuxFlipConfigPolicy,
+    // FG-LINUX-SL214-MFG-PACING.md). auto (unset) = only while the RTX 20/30 mod is the unlocker. Read when the game
+    // queries NVAPI: restart.
+    CustomOptional<bool, NoDefault> LinuxFlipConfigStub;
 
     // Spoofing
     CustomOptional<bool, SoftDefault> DxgiSpoofing { true };
@@ -719,8 +726,6 @@ class Config
     CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgRrMode;       // Off (default) / Mixed / Performance
     CustomOptional<bool> FGDLSSGAmpereMfgDebugHud { false };             // mod's in-game HUD
     CustomOptional<std::string, NoDefault> FGDLSSGAmpereMfgToggleOfficialKey; // INT8 <-> FP16 key; unset = none
-    // Linux External FG: auto-scale Vulkan swapchain minImageCount to match active MFG multiplier (live rebuild).
-    CustomOptional<bool> FGDLSSGLinuxSwapchainBoost { true };
     // Linux / vkd3d-proton D3D12 CuModule bridge for DLSS-G (FG-LINUX-DLSSG-CUMODULE-BRIDGE.md). auto = on; false
     // turns off both the CuModule functions and the Cubin retarget wrapper. Read when the game queries NVAPI: restart.
     CustomOptional<bool> FGDLSSGLinuxCuModuleBridge { true };
@@ -833,6 +838,9 @@ class Config
     CustomOptional<int> XeMfgSourceType { static_cast<int>(XeMfgSource::Game) };
     CustomOptional<int> XeMfgMaxFrames { 2 };
     CustomOptional<bool> XeMfgExtraPacing { false }; // Optional native DXGI VBlank pacing, not provider thunk hooks
+    CustomOptional<bool> XeMfgForceUiRecomposition { false }; // Source=OptiScaler: HUDFix + XeFG UI composition
+    CustomOptional<bool> XeMfgDynamic { false };              // Source=OptiScaler: frame count follows a target FPS
+    CustomOptional<float> XeMfgDynamicTargetFps { 0.0f };     // 0 = display refresh rate
 
     // Legacy XeMFG-SR migration holders (deprecated, migrated to XeMfgUnlock + XeMfgSourceType)
     CustomOptional<bool> XeMfgSrEnable { false };
