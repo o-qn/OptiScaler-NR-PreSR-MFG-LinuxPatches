@@ -1147,6 +1147,15 @@ bool Config::Reload(std::filesystem::path iniPath)
                 FN_ForceReflex.set_volatile_value(ForceReflex::ForceDisable);
         }
 
+        // Reflex 2 Frame Warp
+        {
+            Reflex2FrameWarp.set_from_config(readBool("Reflex2", "FrameWarp"));
+            Reflex2LatencyReduction.set_from_config(readFloat("Reflex2", "LatencyReduction"));
+            Reflex2MaxAngleDeg.set_from_config(readFloat("Reflex2", "MaxAngleDeg"));
+            Reflex2AutoSensitivity.set_from_config(readBool("Reflex2", "AutoSensitivity"));
+            Reflex2SkipWhenCameraStill.set_from_config(readBool("Reflex2", "SkipWhenCameraStill"));
+        }
+
         // Inputs
         {
             EnableDlssInputs.set_from_config(readBool("Inputs", "EnableDlssInputs"));
@@ -2183,6 +2192,19 @@ bool Config::SaveIni(std::filesystem::path destination)
         ini.SetValue("fakenvapi", "LatencyFlexMode",
                      GetIntValue(Instance()->FN_LatencyFlexMode.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
+    }
+
+    // Reflex 2 Frame Warp
+    {
+        ini.SetValue("Reflex2", "FrameWarp", GetBoolValue(Instance()->Reflex2FrameWarp.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "LatencyReduction",
+                     GetFloatValue(Instance()->Reflex2LatencyReduction.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "MaxAngleDeg",
+                     GetFloatValue(Instance()->Reflex2MaxAngleDeg.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "AutoSensitivity",
+                     GetBoolValue(Instance()->Reflex2AutoSensitivity.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "SkipWhenCameraStill",
+                     GetBoolValue(Instance()->Reflex2SkipWhenCameraStill.value_for_config()).c_str());
     }
 
     // inputs

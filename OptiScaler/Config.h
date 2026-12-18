@@ -879,6 +879,13 @@ class Config
     CustomOptional<LowLatencyInput> LowLatencyInput { LowLatencyInput::Auto }; // TODO: no reading/saving to config
     CustomOptional<LowLatencyMode> LowLatencyOutput { LowLatencyMode::Auto };
 
+    // Reflex 2 Frame Warp
+    CustomOptional<bool> Reflex2FrameWarp { false };
+    CustomOptional<float> Reflex2LatencyReduction { 1.0f };
+    CustomOptional<float> Reflex2MaxAngleDeg { 20.0f };
+    CustomOptional<bool> Reflex2AutoSensitivity { true };
+    CustomOptional<bool> Reflex2SkipWhenCameraStill { true };
+
     // Inputs
     CustomOptional<bool> EnableDlssInputs { true };
     CustomOptional<bool> EnableXeSSInputs { true };

@@ -1,0 +1,357 @@
+﻿#include <pch.h>
+
+#include "Reflex2Bridge.h"
+
+#include <Config.h>
+#include <Logger.h>
+#include <Util.h>
+#include <proxies/KernelBase_Proxy.h>
+#include <proxies/NVNGX_Proxy.h>
+
+#include <nvsdk_ngx.h>
+#include <nvsdk_ngx_params.h>
+#include <reflex2/framewarp_engine.h>
+#include <reflex2/math.h>
+
+#include <dxgi1_4.h>
+
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <vector>
+
+namespace Reflex2Bridge
+{
+
+namespace
+{
+
+constexpr unsigned long long kLatewarpAppId = 231313132ull;
+
+std::mutex g_bridgeMutex;
+reflex2::FrameWarpEngine g_engine;
+bool g_initAttempted = false;
+bool g_loggedFirstWarp = false;
+
+PFN_D3D12_Init g_ngxInit = nullptr;
+PFN_D3D12_AllocateParameters g_ngxAllocateParams = nullptr;
+PFN_D3D12_DestroyParameters g_ngxDestroyParams = nullptr;
+PFN_D3D12_CreateFeature g_ngxCreateFeature = nullptr;
+PFN_D3D12_EvaluateFeature g_ngxEvaluateFeature = nullptr;
+PFN_D3D12_ReleaseFeature g_ngxReleaseFeature = nullptr;
+
+bool loadNgxEntryPoints()
+{
+    NVNGXProxy::InitNVNGX();
+    HMODULE mod = NVNGXProxy::NVNGXModule();
+    if (!mod)
+    {
+        LOG_ERROR("Reflex2: NVNGX module (_nvngx.dll) is not loaded");
+        return false;
+    }
+
+    auto gp = KernelBaseProxy::GetProcAddress_();
+    g_ngxInit = reinterpret_cast<PFN_D3D12_Init>(gp(mod, "NVSDK_NGX_D3D12_Init"));
+    g_ngxAllocateParams = reinterpret_cast<PFN_D3D12_AllocateParameters>(gp(mod, "NVSDK_NGX_D3D12_AllocateParameters"));
+    g_ngxDestroyParams = reinterpret_cast<PFN_D3D12_DestroyParameters>(gp(mod, "NVSDK_NGX_D3D12_DestroyParameters"));
+    g_ngxCreateFeature = reinterpret_cast<PFN_D3D12_CreateFeature>(gp(mod, "NVSDK_NGX_D3D12_CreateFeature"));
+    g_ngxEvaluateFeature = reinterpret_cast<PFN_D3D12_EvaluateFeature>(gp(mod, "NVSDK_NGX_D3D12_EvaluateFeature"));
+    g_ngxReleaseFeature = reinterpret_cast<PFN_D3D12_ReleaseFeature>(gp(mod, "NVSDK_NGX_D3D12_ReleaseFeature"));
+
+    if (!g_ngxAllocateParams || !g_ngxCreateFeature || !g_ngxEvaluateFeature || !g_ngxReleaseFeature)
+    {
+        LOG_ERROR("Reflex2: missing required NVSDK_NGX_D3D12_* exports on _nvngx.dll");
+        return false;
+    }
+    return true;
+}
+
+uint32_t ngxInitCb(void*, ID3D12Device* device, const wchar_t* featureDir, const wchar_t* logDir)
+{
+    if (!g_ngxInit)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Fail);
+
+    std::vector<const wchar_t*> paths;
+    const std::wstring exeDir = Util::ExePath().parent_path().wstring();
+    const std::wstring dllDir = Util::DllPath().parent_path().wstring();
+    if (featureDir && featureDir[0] != L'\0')
+        paths.push_back(featureDir);
+    if (!exeDir.empty() && (!featureDir || exeDir != featureDir))
+        paths.push_back(exeDir.c_str());
+    if (!dllDir.empty() && dllDir != exeDir && (!featureDir || dllDir != featureDir))
+        paths.push_back(dllDir.c_str());
+
+    NVSDK_NGX_FeatureCommonInfo common {};
+    common.PathListInfo.Path = paths.empty() ? nullptr : paths.data();
+    common.PathListInfo.Length = static_cast<unsigned int>(paths.size());
+    common.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
+
+    const wchar_t* safeLogDir = (logDir && logDir[0] != L'\0') ? logDir : exeDir.c_str();
+    const NVSDK_NGX_Result res = g_ngxInit(kLatewarpAppId, safeLogDir, device, &common, NVSDK_NGX_Version_API);
+    LOG_INFO("Reflex2: NVSDK_NGX_D3D12_Init result: 0x{:08X}", static_cast<uint32_t>(res));
+    return static_cast<uint32_t>(res);
+}
+
+uint32_t ngxAllocateParamsCb(void*, reflex2::LatewarpParams** outParams)
+{
+    if (!g_ngxAllocateParams)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Fail);
+    NVSDK_NGX_Parameter* p = nullptr;
+    const NVSDK_NGX_Result res = g_ngxAllocateParams(&p);
+    *outParams = reinterpret_cast<reflex2::LatewarpParams*>(p);
+    return static_cast<uint32_t>(res);
+}
+
+uint32_t ngxDestroyParamsCb(void*, reflex2::LatewarpParams* params)
+{
+    if (!g_ngxDestroyParams || !params)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Success);
+    return static_cast<uint32_t>(g_ngxDestroyParams(reinterpret_cast<NVSDK_NGX_Parameter*>(params)));
+}
+
+uint32_t ngxCreateFeatureCb(void*, ID3D12GraphicsCommandList* cmdList, uint32_t featureId,
+                            reflex2::LatewarpParams* params, reflex2::LatewarpHandle** outHandle)
+{
+    if (!g_ngxCreateFeature)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Fail);
+    NVSDK_NGX_Handle* h = nullptr;
+    const NVSDK_NGX_Result res = g_ngxCreateFeature(cmdList, static_cast<NVSDK_NGX_Feature>(featureId),
+                                                    reinterpret_cast<NVSDK_NGX_Parameter*>(params), &h);
+    *outHandle = reinterpret_cast<reflex2::LatewarpHandle*>(h);
+    LOG_INFO("Reflex2: CreateFeature(15) result: 0x{:08X}, handle: {:p}", static_cast<uint32_t>(res),
+             static_cast<void*>(h));
+    return static_cast<uint32_t>(res);
+}
+
+uint32_t ngxEvaluateFeatureCb(void*, ID3D12GraphicsCommandList* cmdList, reflex2::LatewarpHandle* handle,
+                              reflex2::LatewarpParams* params)
+{
+    if (!g_ngxEvaluateFeature)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Fail);
+    return static_cast<uint32_t>(g_ngxEvaluateFeature(cmdList, reinterpret_cast<const NVSDK_NGX_Handle*>(handle),
+                                                      reinterpret_cast<const NVSDK_NGX_Parameter*>(params), nullptr));
+}
+
+uint32_t ngxReleaseFeatureCb(void*, reflex2::LatewarpHandle* handle)
+{
+    if (!g_ngxReleaseFeature || !handle)
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Success);
+    return static_cast<uint32_t>(g_ngxReleaseFeature(reinterpret_cast<NVSDK_NGX_Handle*>(handle)));
+}
+
+void ngxSetUIntCb(void*, reflex2::LatewarpParams* params, const char* key, uint32_t value)
+{
+    if (params)
+        reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, value);
+}
+
+void ngxSetVoidPtrCb(void*, reflex2::LatewarpParams* params, const char* key, void* value)
+{
+    if (params)
+        reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, value);
+}
+
+void ngxSetResourceCb(void*, reflex2::LatewarpParams* params, const char* key, ID3D12Resource* resource)
+{
+    if (params)
+        reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, resource);
+}
+
+std::wstring findLatewarpDir()
+{
+    std::error_code ec;
+    const auto exeDir = Util::ExePath().parent_path();
+    if (std::filesystem::is_regular_file(exeDir / L"nvngx_latewarp.dll", ec))
+        return exeDir.wstring();
+
+    const auto dllDir = Util::DllPath().parent_path();
+    if (std::filesystem::is_regular_file(dllDir / L"nvngx_latewarp.dll", ec))
+        return dllDir.wstring();
+
+    return exeDir.wstring();
+}
+
+void syncConfigToEngine()
+{
+    const auto* cfg = Config::Instance();
+    reflex2::WarpConfig wc {};
+    wc.enabled = cfg->Reflex2FrameWarp.value_or_default();
+    wc.latencyReduction = cfg->Reflex2LatencyReduction.value_or_default();
+    wc.maxAngleDeg = cfg->Reflex2MaxAngleDeg.value_or_default();
+    wc.autoSensitivity = cfg->Reflex2AutoSensitivity.value_or_default();
+    wc.skipWhenCameraStill = cfg->Reflex2SkipWhenCameraStill.value_or_default();
+    g_engine.setConfig(wc);
+}
+
+bool isFiniteVec3(const sl::float3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+} // namespace
+
+void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
+{
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    if (!isFiniteVec3(values.cameraRight) || !isFiniteVec3(values.cameraUp) || !isFiniteVec3(values.cameraFwd) ||
+        !isFiniteVec3(values.cameraPos))
+    {
+        return;
+    }
+
+    reflex2::CameraConstants cam {};
+    cam.right = { values.cameraRight.x, values.cameraRight.y, values.cameraRight.z };
+    cam.up = { values.cameraUp.x, values.cameraUp.y, values.cameraUp.z };
+    cam.fwd = { values.cameraFwd.x, values.cameraFwd.y, values.cameraFwd.z };
+    cam.pos = { values.cameraPos.x, values.cameraPos.y, values.cameraPos.z };
+
+    if (reflex2::math::vec3Length(cam.fwd) < 0.1f || reflex2::math::vec3Length(cam.right) < 0.1f ||
+        reflex2::math::vec3Length(cam.up) < 0.1f)
+    {
+        return;
+    }
+
+    std::memcpy(cam.viewToClip.m, &values.cameraViewToClip[0].x, sizeof(float) * 16);
+    std::memcpy(cam.clipToView.m, &values.clipToCameraView[0].x, sizeof(float) * 16);
+
+    if (!std::isfinite(cam.viewToClip.m[0]) || !std::isfinite(cam.viewToClip.m[5]) ||
+        std::fabs(cam.viewToClip.m[0]) < 1e-5f || std::fabs(cam.viewToClip.m[5]) < 1e-5f)
+    {
+        return;
+    }
+
+    cam.worldToView = reflex2::math::buildWorldToView(cam.pos, cam.right, cam.up, cam.fwd);
+    cam.nearPlane = values.cameraNear;
+    cam.farPlane = values.cameraFar;
+    cam.fovYRad = values.cameraFOV;
+    cam.aspectRatio = values.cameraAspectRatio;
+    cam.depthInverted =
+        (values.depthInverted == sl::Boolean::eInvalid) ? true : (values.depthInverted == sl::Boolean::eTrue);
+    cam.frameId = frameId;
+    cam.valid = true;
+
+    g_engine.onStreamlineConstants(cam);
+}
+
+void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
+{
+    if (!tags || numTags == 0 || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    ID3D12Resource* depth = nullptr;
+    uint32_t depthW = 0;
+    uint32_t depthH = 0;
+    uint32_t depthState = 0;
+    ID3D12Resource* hudless = nullptr;
+    uint32_t hudlessW = 0;
+    uint32_t hudlessH = 0;
+
+    for (uint32_t i = 0; i < numTags; ++i)
+    {
+        if (!tags[i].resource || !tags[i].resource->native)
+            continue;
+
+        if (tags[i].type == sl::kBufferTypeDepth)
+        {
+            depth = reinterpret_cast<ID3D12Resource*>(tags[i].resource->native);
+            depthW = tags[i].extent.width;
+            depthH = tags[i].extent.height;
+            if ((depthW == 0 || depthH == 0) && depth)
+            {
+                const auto desc = depth->GetDesc();
+                depthW = static_cast<uint32_t>(desc.Width);
+                depthH = desc.Height;
+            }
+            depthState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
+        }
+        else if (tags[i].type == sl::kBufferTypeHUDLessColor)
+        {
+            hudless = reinterpret_cast<ID3D12Resource*>(tags[i].resource->native);
+            hudlessW = tags[i].extent.width;
+            hudlessH = tags[i].extent.height;
+            if ((hudlessW == 0 || hudlessH == 0) && hudless)
+            {
+                const auto desc = hudless->GetDesc();
+                hudlessW = static_cast<uint32_t>(desc.Width);
+                hudlessH = desc.Height;
+            }
+        }
+    }
+
+    if (depth || hudless)
+        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState);
+}
+
+void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId)
+{
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default() || !pSwapChain || !cq)
+        return;
+
+    syncConfigToEngine();
+
+    std::unique_lock lock(g_bridgeMutex);
+    if (!g_initAttempted)
+    {
+        g_initAttempted = true;
+        ID3D12Device* device = nullptr;
+        if (SUCCEEDED(cq->GetDevice(IID_PPV_ARGS(&device))) && device)
+        {
+            if (loadNgxEntryPoints())
+            {
+                reflex2::NgxD3D12Callbacks cbs {};
+                cbs.init = ngxInitCb;
+                cbs.allocateParams = ngxAllocateParamsCb;
+                cbs.destroyParams = ngxDestroyParamsCb;
+                cbs.createFeature = ngxCreateFeatureCb;
+                cbs.evaluateFeature = ngxEvaluateFeatureCb;
+                cbs.releaseFeature = ngxReleaseFeatureCb;
+                cbs.setUInt = ngxSetUIntCb;
+                cbs.setVoidPtr = ngxSetVoidPtrCb;
+                cbs.setResource = ngxSetResourceCb;
+
+                const std::wstring dir = findLatewarpDir();
+                const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
+                const bool ok = g_engine.initialize(device, cbs, dir, logDir);
+                const auto st = g_engine.status();
+                if (ok)
+                    LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
+                else
+                    LOG_ERROR("Reflex2: FrameWarpEngine init failed: {} (dir: {})", st.statusText,
+                              wstring_to_string(dir));
+            }
+            device->Release();
+        }
+    }
+    lock.unlock();
+
+    IDXGISwapChain3* sc3 = nullptr;
+    if (FAILED(pSwapChain->QueryInterface(IID_PPV_ARGS(&sc3))) || !sc3)
+        return;
+
+    ID3D12Resource* backbuffer = nullptr;
+    const UINT bbIdx = sc3->GetCurrentBackBufferIndex();
+    if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
+    {
+        const bool warped = g_engine.onBeforePresent(cq, backbuffer, frameId);
+        if (warped && !g_loggedFirstWarp)
+        {
+            g_loggedFirstWarp = true;
+            const auto st = g_engine.status();
+            LOG_INFO("Reflex2: first frame warped ({}x{})", st.outputWidth, st.outputHeight);
+        }
+        backbuffer->Release();
+    }
+    sc3->Release();
+}
+
+reflex2::WarpStatus GetStatus() { return g_engine.status(); }
+
+void Shutdown()
+{
+    std::scoped_lock lock(g_bridgeMutex);
+    g_engine.shutdown();
+    g_initAttempted = false;
+    g_loggedFirstWarp = false;
+}
+
+} // namespace Reflex2Bridge
