@@ -38,6 +38,7 @@ bool g_initAttempted = false;
 bool g_loggedFirstWarp = false;
 bool g_loggedFirstCamera = false;
 bool g_loggedFirstDepth = false;
+bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
 
 PFN_D3D12_Init_Ext g_ngxInitExt = nullptr;
@@ -189,6 +190,7 @@ void syncConfigToEngine()
     const auto* cfg = Config::Instance();
     reflex2::WarpConfig wc {};
     wc.enabled = cfg->Reflex2FrameWarp.value_or_default();
+    wc.useHudless = cfg->Reflex2UseHudless.value_or_default();
     wc.latencyReduction = cfg->Reflex2LatencyReduction.value_or_default();
     wc.maxAngleDeg = cfg->Reflex2MaxAngleDeg.value_or_default();
     wc.autoSensitivity = cfg->Reflex2AutoSensitivity.value_or_default();
@@ -298,6 +300,7 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
     ID3D12Resource* hudless = nullptr;
     uint32_t hudlessW = 0;
     uint32_t hudlessH = 0;
+    uint32_t hudlessState = 0;
 
     for (uint32_t i = 0; i < numTags; ++i)
     {
@@ -328,6 +331,7 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
                 hudlessW = static_cast<uint32_t>(desc.Width);
                 hudlessH = desc.Height;
             }
+            hudlessState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
         }
     }
 
@@ -338,7 +342,12 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
             g_loggedFirstDepth = true;
             LOG_INFO("Reflex2: first Streamline depth tag ({}x{}, state=0x{:X})", depthW, depthH, depthState);
         }
-        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState);
+        if (hudless && !g_loggedFirstHudless)
+        {
+            g_loggedFirstHudless = true;
+            LOG_INFO("Reflex2: first Streamline HUD-less tag ({}x{}, state=0x{:X})", hudlessW, hudlessH, hudlessState);
+        }
+        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState, hudlessState);
     }
 }
 
@@ -447,9 +456,20 @@ void RenderMenu(Config* config, float)
         }
         else if (st.warpedFrames > 0)
         {
-            ImGui::TextWrapped("Active - %ux%u | %llu warped / %llu skipped", st.outputWidth, st.outputHeight,
-                               static_cast<unsigned long long>(st.warpedFrames),
-                               static_cast<unsigned long long>(st.skippedFrames));
+            if (st.detectedFgMultiplier > 1)
+            {
+                ImGui::TextWrapped("Active - %ux%u (FG %ux%s) | %llu warped / %llu skipped", st.outputWidth,
+                                   st.outputHeight, st.detectedFgMultiplier, st.hudlessActive ? ", HUD-less" : "",
+                                   static_cast<unsigned long long>(st.warpedFrames),
+                                   static_cast<unsigned long long>(st.skippedFrames));
+            }
+            else
+            {
+                ImGui::TextWrapped("Active - %ux%u (%s) | %llu warped / %llu skipped", st.outputWidth, st.outputHeight,
+                                   st.hudlessActive ? "HUD-less" : "base",
+                                   static_cast<unsigned long long>(st.warpedFrames),
+                                   static_cast<unsigned long long>(st.skippedFrames));
+            }
             ImGui::TextDisabled("Sensitivity: %.4f H / %.4f V deg/cnt | Last warp: %.2f, %.2f deg",
                                 st.measuredYawDegPerCount, st.measuredPitchDegPerCount, st.lastYawDeltaDeg,
                                 st.lastPitchDeltaDeg);
@@ -480,6 +500,13 @@ void RenderMenu(Config* config, float)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Pause warping when mouse moves while camera stays still.");
 
+        bool useHudless = config->Reflex2UseHudless.value_or_default();
+        ImGui::SameLine(toggleRight);
+        if (checkboxWrapped("Preserve HUD (HUD-less)", &useHudless, toggleWidth))
+            config->Reflex2UseHudless = useHudless;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Separate static HUD from Streamline HUD-less buffers so crosshairs and UI do not warp.");
+
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
         if (float lr = config->Reflex2LatencyReduction.value_or_default();
             ImGui::SliderFloat("Latency Reduction", &lr, 0.0f, 1.0f, "%.2f"))
@@ -500,6 +527,7 @@ void Shutdown()
     g_loggedFirstWarp = false;
     g_loggedFirstCamera = false;
     g_loggedFirstDepth = false;
+    g_loggedFirstHudless = false;
     g_loggedFirstMouse = false;
 }
 

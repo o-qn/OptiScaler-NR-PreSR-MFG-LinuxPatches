@@ -406,7 +406,7 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
         return o_slSetTag(viewport, tags, numTags, cmdBuffer);
     }
 
-    if (renderApi == sl::RenderAPI::eCount)
+    if (renderApi == sl::RenderAPI::eCount && !State::Instance().externalFrameGeneration)
         LOG_WARN("Incomplete Streamline hooks");
 
     if (tags == nullptr)
@@ -499,7 +499,7 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
         return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     }
 
-    if (renderApi == sl::RenderAPI::eCount)
+    if (renderApi == sl::RenderAPI::eCount && !State::Instance().externalFrameGeneration)
         LOG_WARN("Incomplete Streamline hooks");
 
     if (resources == nullptr)
