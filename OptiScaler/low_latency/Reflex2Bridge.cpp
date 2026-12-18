@@ -40,7 +40,7 @@ bool g_loggedFirstCamera = false;
 bool g_loggedFirstDepth = false;
 bool g_loggedFirstMouse = false;
 
-PFN_D3D12_Init g_ngxInit = nullptr;
+PFN_D3D12_Init_Ext g_ngxInitExt = nullptr;
 PFN_D3D12_AllocateParameters g_ngxAllocateParams = nullptr;
 PFN_D3D12_DestroyParameters g_ngxDestroyParams = nullptr;
 PFN_D3D12_CreateFeature g_ngxCreateFeature = nullptr;
@@ -58,7 +58,7 @@ bool loadNgxEntryPoints()
     }
 
     auto gp = KernelBaseProxy::GetProcAddress_();
-    g_ngxInit = reinterpret_cast<PFN_D3D12_Init>(gp(mod, "NVSDK_NGX_D3D12_Init"));
+    g_ngxInitExt = reinterpret_cast<PFN_D3D12_Init_Ext>(gp(mod, "NVSDK_NGX_D3D12_Init_Ext"));
     g_ngxAllocateParams = reinterpret_cast<PFN_D3D12_AllocateParameters>(gp(mod, "NVSDK_NGX_D3D12_AllocateParameters"));
     g_ngxDestroyParams = reinterpret_cast<PFN_D3D12_DestroyParameters>(gp(mod, "NVSDK_NGX_D3D12_DestroyParameters"));
     g_ngxCreateFeature = reinterpret_cast<PFN_D3D12_CreateFeature>(gp(mod, "NVSDK_NGX_D3D12_CreateFeature"));
@@ -75,7 +75,13 @@ bool loadNgxEntryPoints()
 
 uint32_t ngxInitCb(void*, ID3D12Device* device, const wchar_t* featureDir, const wchar_t* logDir)
 {
-    if (!g_ngxInit)
+    if (NVNGXProxy::IsDx12Inited())
+    {
+        LOG_INFO("Reflex2: reusing existing NGX D3D12 context");
+        return static_cast<uint32_t>(NVSDK_NGX_Result_Success);
+    }
+
+    if (!g_ngxInitExt)
         return static_cast<uint32_t>(NVSDK_NGX_Result_Fail);
 
     std::vector<const wchar_t*> paths;
@@ -94,8 +100,8 @@ uint32_t ngxInitCb(void*, ID3D12Device* device, const wchar_t* featureDir, const
     common.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
 
     const wchar_t* safeLogDir = (logDir && logDir[0] != L'\0') ? logDir : exeDir.c_str();
-    const NVSDK_NGX_Result res = g_ngxInit(kLatewarpAppId, safeLogDir, device, &common, NVSDK_NGX_Version_API);
-    LOG_INFO("Reflex2: NVSDK_NGX_D3D12_Init result: 0x{:08X}", static_cast<uint32_t>(res));
+    const NVSDK_NGX_Result res = g_ngxInitExt(kLatewarpAppId, safeLogDir, device, NVSDK_NGX_Version_API, &common);
+    LOG_INFO("Reflex2: NVSDK_NGX_D3D12_Init_Ext result: 0x{:08X}", static_cast<uint32_t>(res));
     return static_cast<uint32_t>(res);
 }
 
