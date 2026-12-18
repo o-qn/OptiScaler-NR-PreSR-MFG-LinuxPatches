@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "input_system_internal.h"
+#include <low_latency/Reflex2Bridge.h>
 
 #include <array>
 #include <vector>
@@ -835,6 +836,15 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
                                   decision.AllowedMouseButtonUpFlags);
             RecordRawInputSanitizeCounterLocked(*input, decision.Action);
             ApplyRawInputSanitizeActionLocked(*input, decision.Action, decision.AllowedMouseButtonUpFlags);
+
+            static HRAWINPUT lastObservedHandle = nullptr;
+            if (decision.Action == RawSanitizeAction::Pass && input->header.dwType == RIM_TYPEMOUSE &&
+                (input->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+                (input->data.mouse.lLastX != 0 || input->data.mouse.lLastY != 0) && rawInput != lastObservedHandle)
+            {
+                lastObservedHandle = rawInput;
+                Reflex2Bridge::OnRawMouseDelta(input->data.mouse.lLastX, input->data.mouse.lLastY);
+            }
         }
     }
 
@@ -889,6 +899,13 @@ UINT WINAPI hkGetRawInputBuffer(PRAWINPUT data, PUINT size, UINT headerSize)
                                   static_cast<unsigned>(currentBytes - bufferBegin));
             RecordRawInputSanitizeCounterLocked(*current, action);
             ApplyRawInputSanitizeActionLocked(*current, action, allowedMouseButtonUpFlags);
+
+            if (action == RawSanitizeAction::Pass && current->header.dwType == RIM_TYPEMOUSE &&
+                (current->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+                (current->data.mouse.lLastX != 0 || current->data.mouse.lLastY != 0))
+            {
+                Reflex2Bridge::OnRawMouseDelta(current->data.mouse.lLastX, current->data.mouse.lLastY);
+            }
 
             current = reinterpret_cast<PRAWINPUT>(currentBytes + packetSize);
         }

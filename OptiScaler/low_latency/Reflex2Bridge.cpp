@@ -5,16 +5,18 @@
 #include <Config.h>
 #include <Logger.h>
 #include <Util.h>
+#include <menu/menu_common.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/NVNGX_Proxy.h>
 
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_params.h>
-#include <sl.h>
 #include <reflex2/framewarp_engine.h>
 #include <reflex2/math.h>
+#include <sl.h>
 
 #include <dxgi1_4.h>
+#include <imgui/imgui.h>
 
 #include <cmath>
 #include <cstring>
@@ -34,6 +36,9 @@ std::mutex g_bridgeMutex;
 reflex2::FrameWarpEngine g_engine;
 bool g_initAttempted = false;
 bool g_loggedFirstWarp = false;
+bool g_loggedFirstCamera = false;
+bool g_loggedFirstDepth = false;
+bool g_loggedFirstMouse = false;
 
 PFN_D3D12_Init g_ngxInit = nullptr;
 PFN_D3D12_AllocateParameters g_ngxAllocateParams = nullptr;
@@ -187,6 +192,26 @@ void syncConfigToEngine()
 
 bool isFiniteVec3(const sl::float3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
+bool checkboxWrapped(const char* label, bool* value, float width)
+{
+    ImGui::PushID(label);
+    ImGui::BeginGroup();
+    const float right = ImGui::GetCursorPosX() + width;
+    bool changed = ImGui::Checkbox("##toggle", value);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::PushTextWrapPos(right);
+    ImGui::TextUnformatted(label);
+    ImGui::PopTextWrapPos();
+    if (ImGui::IsItemClicked())
+    {
+        *value = !*value;
+        changed = true;
+    }
+    ImGui::EndGroup();
+    ImGui::PopID();
+    return changed;
+}
+
 } // namespace
 
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
@@ -231,7 +256,28 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     cam.frameId = frameId;
     cam.valid = true;
 
+    if (!g_loggedFirstCamera)
+    {
+        g_loggedFirstCamera = true;
+        LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad, depthInverted={})", frameId,
+                 cam.fovYRad, cam.depthInverted);
+    }
+
     g_engine.onStreamlineConstants(cam);
+}
+
+void OnRawMouseDelta(int32_t dx, int32_t dy)
+{
+    if ((dx == 0 && dy == 0) || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    if (!g_loggedFirstMouse)
+    {
+        g_loggedFirstMouse = true;
+        LOG_INFO("Reflex2: first host raw mouse delta observed ({}, {})", dx, dy);
+    }
+
+    g_engine.onRawMouseDelta(dx, dy);
 }
 
 void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
@@ -280,7 +326,14 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
     }
 
     if (depth || hudless)
+    {
+        if (depth && !g_loggedFirstDepth)
+        {
+            g_loggedFirstDepth = true;
+            LOG_INFO("Reflex2: first Streamline depth tag ({}x{}, state=0x{:X})", depthW, depthH, depthState);
+        }
         g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState);
+    }
 }
 
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId)
@@ -312,7 +365,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
 
                 const std::wstring dir = findLatewarpDir();
                 const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
-                const bool ok = g_engine.initialize(device, cbs, dir, logDir);
+                const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
                 const auto st = g_engine.status();
                 if (ok)
                     LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
@@ -347,12 +400,101 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
 
 reflex2::WarpStatus GetStatus() { return g_engine.status(); }
 
+void RetryInit()
+{
+    std::scoped_lock lock(g_bridgeMutex);
+    g_engine.shutdown();
+    g_initAttempted = false;
+    g_loggedFirstWarp = false;
+}
+
+void RenderMenu(Config* config, float)
+{
+    if (!config)
+        return;
+
+    ImGui::Spacing();
+    if (auto header = ScopedCollapsingHeader("Reflex 2 Frame Warp"); header.IsHeaderOpen())
+    {
+        ScopedIndent indent {};
+
+        const float toggleGap = ImGui::GetStyle().ItemSpacing.x;
+        const float toggleWidth = (ImGui::GetContentRegionAvail().x - toggleGap) * 0.5f;
+        const float toggleRight = ImGui::GetCursorPosX() + toggleWidth + toggleGap;
+
+        bool enabled = config->Reflex2FrameWarp.value_or_default();
+        const auto st = g_engine.status();
+
+        if (!enabled)
+        {
+            ImGui::TextDisabled("Frame Warp off.");
+        }
+        else if (!st.ngxReady)
+        {
+            const auto textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(textColor.x, textColor.y * 0.8f, 0.0f, textColor.w));
+            ImGui::TextWrapped("%s", st.statusText.empty() ? "Waiting for D3D12 Present..." : st.statusText.c_str());
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Retry"))
+                RetryInit();
+        }
+        else if (st.warpedFrames > 0)
+        {
+            ImGui::TextWrapped("Active - %ux%u | %llu warped / %llu skipped", st.outputWidth, st.outputHeight,
+                               static_cast<unsigned long long>(st.warpedFrames),
+                               static_cast<unsigned long long>(st.skippedFrames));
+            ImGui::TextDisabled("Sensitivity: %.4f H / %.4f V deg/cnt | Last warp: %.2f, %.2f deg",
+                                st.measuredYawDegPerCount, st.measuredPitchDegPerCount, st.lastYawDeltaDeg,
+                                st.lastPitchDeltaDeg);
+        }
+        else
+        {
+            ImGui::TextWrapped("Waiting for Streamline camera and depth (skipped: %llu).",
+                               static_cast<unsigned long long>(st.skippedFrames));
+        }
+
+        if (checkboxWrapped("Enable Frame Warp", &enabled, toggleWidth))
+            config->Reflex2FrameWarp = enabled;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Runs NVIDIA Reflex 2 Frame Warp (nvngx_latewarp.dll) in-place before Present.\n"
+                              "Enable in OptiScaler.ini ([Reflex2] FrameWarp=true) before launch if Streamline was "
+                              "not hooked at startup.");
+
+        bool autoSens = config->Reflex2AutoSensitivity.value_or_default();
+        ImGui::SameLine(toggleRight);
+        if (checkboxWrapped("Auto Sensitivity", &autoSens, toggleWidth))
+            config->Reflex2AutoSensitivity = autoSens;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Measure mouse degrees-per-count from camera motion.");
+
+        bool pauseMenu = config->Reflex2SkipWhenCameraStill.value_or_default();
+        if (checkboxWrapped("Pause in Menus", &pauseMenu, toggleWidth))
+            config->Reflex2SkipWhenCameraStill = pauseMenu;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Pause warping when mouse moves while camera stays still.");
+
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+        if (float lr = config->Reflex2LatencyReduction.value_or_default();
+            ImGui::SliderFloat("Latency Reduction", &lr, 0.0f, 1.0f, "%.2f"))
+            config->Reflex2LatencyReduction = lr;
+
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+        if (float maxAng = config->Reflex2MaxAngleDeg.value_or_default();
+            ImGui::SliderFloat("Max Warp Angle", &maxAng, 2.0f, 30.0f, "%.1f deg"))
+            config->Reflex2MaxAngleDeg = maxAng;
+    }
+}
+
 void Shutdown()
 {
     std::scoped_lock lock(g_bridgeMutex);
     g_engine.shutdown();
     g_initAttempted = false;
     g_loggedFirstWarp = false;
+    g_loggedFirstCamera = false;
+    g_loggedFirstDepth = false;
+    g_loggedFirstMouse = false;
 }
 
 } // namespace Reflex2Bridge

@@ -452,6 +452,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         LOG_DEBUG("Final SyncInterval: {}", SyncInterval);
     }
 
+    if (willPresent && cq != nullptr)
+        Reflex2Bridge::OnBeforePresent(pSwapChain, cq, static_cast<uint32_t>(_frameCounter));
+
     // DXVK check, it's here because of upscaler time calculations
     if (IdentifyGpu::getPrimaryGpu().usesDxvk)
     {
@@ -511,9 +514,6 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             else if (isD3D11 && State::Instance().swapchainInteropApi == SwapchainInteropApi::None)
                 DlssNr::ApplyToFinishedPictureDx11(pSwapChain);
         }
-
-        if (cq != nullptr)
-            Reflex2Bridge::OnBeforePresent(pSwapChain, cq, static_cast<uint32_t>(_frameCounter));
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);
