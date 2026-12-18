@@ -10,6 +10,7 @@
 
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_params.h>
+#include <sl.h>
 #include <reflex2/framewarp_engine.h>
 #include <reflex2/math.h>
 
