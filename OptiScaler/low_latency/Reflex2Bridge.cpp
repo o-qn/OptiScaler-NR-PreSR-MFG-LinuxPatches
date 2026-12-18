@@ -222,6 +222,8 @@ bool checkboxWrapped(const char* label, bool* value, float width)
 
 } // namespace
 
+bool IsD3D12Ready() { return g_engine.isInitialized(); }
+
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
 {
     if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
@@ -288,7 +290,8 @@ void OnRawMouseDelta(int32_t dx, int32_t dy)
     g_engine.onRawMouseDelta(dx, dy);
 }
 
-void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
+void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t frameId,
+                      ID3D12GraphicsCommandList* cmdList)
 {
     if (!tags || numTags == 0 || !Config::Instance()->Reflex2FrameWarp.value_or_default())
         return;
@@ -297,10 +300,14 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
     uint32_t depthW = 0;
     uint32_t depthH = 0;
     uint32_t depthState = 0;
+    uint32_t depthLifecycle = 0;
+    uint32_t depthFmt = 0;
     ID3D12Resource* hudless = nullptr;
     uint32_t hudlessW = 0;
     uint32_t hudlessH = 0;
     uint32_t hudlessState = 0;
+    uint32_t hudlessLifecycle = 0;
+    uint32_t hudlessFmt = 0;
 
     for (uint32_t i = 0; i < numTags; ++i)
     {
@@ -310,45 +317,77 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags)
         if (tags[i].type == sl::kBufferTypeDepth)
         {
             depth = reinterpret_cast<ID3D12Resource*>(tags[i].resource->native);
+            const auto desc = depth->GetDesc();
+            depthFmt = static_cast<uint32_t>(desc.Format);
             depthW = tags[i].extent.width;
             depthH = tags[i].extent.height;
             if ((depthW == 0 || depthH == 0) && depth)
             {
-                const auto desc = depth->GetDesc();
                 depthW = static_cast<uint32_t>(desc.Width);
                 depthH = desc.Height;
             }
             depthState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
+            depthLifecycle = static_cast<uint32_t>(tags[i].lifecycle);
         }
         else if (tags[i].type == sl::kBufferTypeHUDLessColor)
         {
             hudless = reinterpret_cast<ID3D12Resource*>(tags[i].resource->native);
+            const auto desc = hudless->GetDesc();
+            hudlessFmt = static_cast<uint32_t>(desc.Format);
             hudlessW = tags[i].extent.width;
             hudlessH = tags[i].extent.height;
             if ((hudlessW == 0 || hudlessH == 0) && hudless)
             {
-                const auto desc = hudless->GetDesc();
                 hudlessW = static_cast<uint32_t>(desc.Width);
                 hudlessH = desc.Height;
             }
             hudlessState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
+            hudlessLifecycle = static_cast<uint32_t>(tags[i].lifecycle);
         }
     }
 
     if (depth || hudless)
     {
+        ID3D12GraphicsCommandList* safeCmdList = g_engine.isInitialized() ? cmdList : nullptr;
         if (depth && !g_loggedFirstDepth)
         {
             g_loggedFirstDepth = true;
-            LOG_INFO("Reflex2: first Streamline depth tag ({}x{}, state=0x{:X})", depthW, depthH, depthState);
+            LOG_INFO(
+                "Reflex2: first Streamline depth tag ({}x{}, format={}, state=0x{:X}, lifecycle={}, hasCmdList={})",
+                depthW, depthH, depthFmt, depthState, depthLifecycle, safeCmdList != nullptr);
         }
         if (hudless && !g_loggedFirstHudless)
         {
             g_loggedFirstHudless = true;
-            LOG_INFO("Reflex2: first Streamline HUD-less tag ({}x{}, state=0x{:X})", hudlessW, hudlessH, hudlessState);
+            LOG_INFO(
+                "Reflex2: first Streamline HUD-less tag ({}x{}, format={}, state=0x{:X}, lifecycle={}, hasCmdList={})",
+                hudlessW, hudlessH, hudlessFmt, hudlessState, hudlessLifecycle, safeCmdList != nullptr);
         }
-        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState, hudlessState);
+        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState, hudlessState,
+                                       frameId, safeCmdList, depthLifecycle, hudlessLifecycle);
     }
+}
+
+void OnStreamlineEvaluate(uint32_t featureId, uint32_t frameId, ID3D12GraphicsCommandList* cmdList)
+{
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default() || !g_engine.isInitialized() || !cmdList)
+        return;
+
+    // 0 = kFeatureDLSS, 1001 = kFeatureDLSS_RR
+    if (featureId == 0u || featureId == 1001u)
+        g_engine.onStreamlineEvaluate(frameId, cmdList);
+}
+
+void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
+{
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    // 0 = eSimulationStart, 4 = ePresentStart
+    if (marker == 0u)
+        g_engine.onSimulationStart(frameId);
+    else if (marker == 4u)
+        g_engine.onPresentStart(frameId);
 }
 
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId)
@@ -406,7 +445,9 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         {
             g_loggedFirstWarp = true;
             const auto st = g_engine.status();
-            LOG_INFO("Reflex2: first frame warped ({}x{})", st.outputWidth, st.outputHeight);
+            const auto bbDesc = backbuffer->GetDesc();
+            LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={})", st.outputWidth, st.outputHeight,
+                     static_cast<uint32_t>(bbDesc.Format), st.hudlessActive);
         }
         backbuffer->Release();
     }

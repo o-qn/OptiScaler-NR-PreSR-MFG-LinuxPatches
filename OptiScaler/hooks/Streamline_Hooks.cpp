@@ -415,7 +415,9 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
         return o_slSetTag(viewport, tags, numTags, cmdBuffer);
     }
 
-    Reflex2Bridge::OnStreamlineTags(tags, numTags);
+    Reflex2Bridge::OnStreamlineTags(
+        tags, numTags, 0u,
+        Reflex2Bridge::IsD3D12Ready() ? reinterpret_cast<ID3D12GraphicsCommandList*>(cmdBuffer) : nullptr);
 
     if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgInput != FGInput::DLSSG)
         return o_slSetTag(viewport, tags, numTags, cmdBuffer);
@@ -508,7 +510,9 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
         return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     }
 
-    Reflex2Bridge::OnStreamlineTags(resources, numResources);
+    Reflex2Bridge::OnStreamlineTags(
+        resources, numResources, static_cast<uint32_t>(frame),
+        Reflex2Bridge::IsD3D12Ready() ? reinterpret_cast<ID3D12GraphicsCommandList*>(cmdBuffer) : nullptr);
 
     if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgInput != FGInput::DLSSG)
         return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
@@ -579,6 +583,12 @@ sl::Result StreamlineHooks::hkslEvaluateFeature(sl::Feature feature, const sl::F
                                                 sl::CommandBuffer* cmdBuffer)
 {
     LOG_DEBUG("frameIndex: {}", static_cast<uint32_t>(frame));
+
+    if (Reflex2Bridge::IsD3D12Ready())
+    {
+        Reflex2Bridge::OnStreamlineEvaluate(static_cast<uint32_t>(feature), static_cast<uint32_t>(frame),
+                                            reinterpret_cast<ID3D12GraphicsCommandList*>(cmdBuffer));
+    }
 
     if (State::Instance().activeFgInput == FGInput::DLSSG && numInputs > 0 && inputs != nullptr)
     {
@@ -1811,6 +1821,8 @@ void* StreamlineHooks::hkreflex_slGetPluginFunction(const char* functionName)
 
 sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
 {
+    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
+
     // if (State::Instance().activeFgOutput == FGOutput::DLSSG && StreamlineProxy::IsD3D12Inited() &&
     //     Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default())
     //{
@@ -2112,10 +2124,70 @@ void StreamlineHooks::unhookInterposer()
     unhookInterposerLogOnly();
 }
 
+namespace
+{
+using PFnSlEvaluateFeature = decltype(&slEvaluateFeature);
+using PFnSlGetFeatureFunction = decltype(&slGetFeatureFunction);
+using PFnSlPCLSetMarker = decltype(&slPCLSetMarker);
+
+PFnSlEvaluateFeature o_slEvaluateFeature_logOnly = nullptr;
+PFnSlGetFeatureFunction o_slGetFeatureFunction_logOnly = nullptr;
+PFnSlPCLSetMarker o_reflex2_slPCLSetMarker = nullptr;
+PFnSlPCLSetMarker o_reflex2_slReflexSetMarker = nullptr;
+
+sl::Result hkReflex2_slPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
+    return o_reflex2_slPCLSetMarker ? o_reflex2_slPCLSetMarker(marker, frame) : sl::Result::eOk;
+}
+
+sl::Result hkReflex2_slReflexSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
+    return o_reflex2_slReflexSetMarker ? o_reflex2_slReflexSetMarker(marker, frame) : sl::Result::eOk;
+}
+
+sl::Result hkslEvaluateFeature_logOnly(sl::Feature feature, const sl::FrameToken& frame,
+                                       const sl::BaseStructure** inputs, uint32_t numInputs,
+                                       sl::CommandBuffer* cmdBuffer)
+{
+    if (Reflex2Bridge::IsD3D12Ready())
+    {
+        Reflex2Bridge::OnStreamlineEvaluate(static_cast<uint32_t>(feature), static_cast<uint32_t>(frame),
+                                            reinterpret_cast<ID3D12GraphicsCommandList*>(cmdBuffer));
+    }
+    return o_slEvaluateFeature_logOnly ? o_slEvaluateFeature_logOnly(feature, frame, inputs, numInputs, cmdBuffer)
+                                       : sl::Result::eOk;
+}
+
+sl::Result hkslGetFeatureFunction_logOnly(sl::Feature feature, const char* functionName, void*& function)
+{
+    const sl::Result result = o_slGetFeatureFunction_logOnly
+                                  ? o_slGetFeatureFunction_logOnly(feature, functionName, function)
+                                  : sl::Result::eErrorMissingInputParameter;
+    if (result == sl::Result::eOk && function != nullptr && functionName != nullptr &&
+        Config::Instance()->Reflex2FrameWarp.value_or_default())
+    {
+        if (feature == sl::kFeaturePCL && strcmp(functionName, "slPCLSetMarker") == 0)
+        {
+            o_reflex2_slPCLSetMarker = reinterpret_cast<PFnSlPCLSetMarker>(function);
+            function = reinterpret_cast<void*>(&hkReflex2_slPCLSetMarker);
+        }
+        else if (feature == sl::kFeatureReflex && strcmp(functionName, "slReflexSetMarker") == 0)
+        {
+            o_reflex2_slReflexSetMarker = reinterpret_cast<PFnSlPCLSetMarker>(function);
+            function = reinterpret_cast<void*>(&hkReflex2_slReflexSetMarker);
+        }
+    }
+    return result;
+}
+} // namespace
+
 void StreamlineHooks::unhookInterposerLogOnly()
 {
     if (o_slInit_logOnly == nullptr && o_slInit_sl1_logOnly == nullptr && o_slSetTag == nullptr &&
-        o_slSetTagForFrame == nullptr && o_slSetConstants == nullptr)
+        o_slSetTagForFrame == nullptr && o_slSetConstants == nullptr && o_slEvaluateFeature_logOnly == nullptr &&
+        o_slGetFeatureFunction_logOnly == nullptr)
         return;
 
     DetourTransactionBegin();
@@ -2136,6 +2208,12 @@ void StreamlineHooks::unhookInterposerLogOnly()
     if (o_slSetConstants)
         DetourDetach(&(PVOID&) o_slSetConstants, hkslSetConstants);
 
+    if (o_slEvaluateFeature_logOnly)
+        DetourDetach(&(PVOID&) o_slEvaluateFeature_logOnly, hkslEvaluateFeature_logOnly);
+
+    if (o_slGetFeatureFunction_logOnly)
+        DetourDetach(&(PVOID&) o_slGetFeatureFunction_logOnly, hkslGetFeatureFunction_logOnly);
+
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)
     {
@@ -2148,6 +2226,10 @@ void StreamlineHooks::unhookInterposerLogOnly()
     o_slSetTag = nullptr;
     o_slSetTagForFrame = nullptr;
     o_slSetConstants = nullptr;
+    o_slEvaluateFeature_logOnly = nullptr;
+    o_slGetFeatureFunction_logOnly = nullptr;
+    o_reflex2_slPCLSetMarker = nullptr;
+    o_reflex2_slReflexSetMarker = nullptr;
 }
 
 // External FG: the game or the external unlocker owns Streamline and DLSS-G, so only slInit is detoured, and only to
@@ -2215,6 +2297,10 @@ void StreamlineHooks::hookInterposerLogOnly(HMODULE slInterposer)
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetTagForFrame"));
             o_slSetConstants = reinterpret_cast<decltype(&slSetConstants)>(
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetConstants"));
+            o_slEvaluateFeature_logOnly = reinterpret_cast<PFnSlEvaluateFeature>(
+                KernelBaseProxy::GetProcAddress_()(slInterposer, "slEvaluateFeature"));
+            o_slGetFeatureFunction_logOnly = reinterpret_cast<PFnSlGetFeatureFunction>(
+                KernelBaseProxy::GetProcAddress_()(slInterposer, "slGetFeatureFunction"));
 
             if (o_slSetTag)
                 DetourAttach(&(PVOID&) o_slSetTag, hkslSetTag);
@@ -2222,6 +2308,10 @@ void StreamlineHooks::hookInterposerLogOnly(HMODULE slInterposer)
                 DetourAttach(&(PVOID&) o_slSetTagForFrame, hkslSetTagForFrame);
             if (o_slSetConstants)
                 DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
+            if (o_slEvaluateFeature_logOnly)
+                DetourAttach(&(PVOID&) o_slEvaluateFeature_logOnly, hkslEvaluateFeature_logOnly);
+            if (o_slGetFeatureFunction_logOnly)
+                DetourAttach(&(PVOID&) o_slGetFeatureFunction_logOnly, hkslGetFeatureFunction_logOnly);
         }
     }
     else

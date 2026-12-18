@@ -5,6 +5,7 @@
 #include <cstdint>
 
 struct ID3D12CommandQueue;
+struct ID3D12GraphicsCommandList;
 struct IDXGISwapChain;
 class Config;
 
@@ -17,8 +18,12 @@ struct ResourceTag;
 namespace Reflex2Bridge
 {
 
+bool IsD3D12Ready();
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId);
-void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags);
+void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t frameId = 0,
+                      ID3D12GraphicsCommandList* cmdList = nullptr);
+void OnStreamlineEvaluate(uint32_t featureId, uint32_t frameId, ID3D12GraphicsCommandList* cmdList);
+void OnStreamlineMarker(uint32_t marker, uint32_t frameId);
 void OnRawMouseDelta(int32_t dx, int32_t dy);
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId);
 void RetryInit();
