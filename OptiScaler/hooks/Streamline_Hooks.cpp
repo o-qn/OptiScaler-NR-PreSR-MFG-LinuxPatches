@@ -7,6 +7,7 @@
 #include <framegen/dlssg/MfgUnlock.h>
 #endif
 #include <dlssnr/DlssNr_StreamlinePicture.h>
+#include <low_latency/Reflex2Bridge.h>
 
 #include <Util.h>
 #include <Config.h>
@@ -414,6 +415,11 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
         return o_slSetTag(viewport, tags, numTags, cmdBuffer);
     }
 
+    Reflex2Bridge::OnStreamlineTags(tags, numTags);
+
+    if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgInput != FGInput::DLSSG)
+        return o_slSetTag(viewport, tags, numTags, cmdBuffer);
+
     if (State::Instance().activeFgInput == FGInput::DLSSG &&
         State::Instance().gameQuirks[GameQuirk::IgnoreTagsWithoutHudlessForFG])
     {
@@ -501,6 +507,11 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
         LOG_WARN("Game trying to remove a tag");
         return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     }
+
+    Reflex2Bridge::OnStreamlineTags(resources, numResources);
+
+    if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgInput != FGInput::DLSSG)
+        return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
 
     LOG_DEBUG("frameIndex: {}", static_cast<uint32_t>(frame));
 
@@ -1131,6 +1142,7 @@ sl::Result StreamlineHooks::hkslSetConstants(const sl::Constants& values, const 
     LOG_TRACE("called with frameIndex: {}, viewport: {}", (unsigned int) frame, (unsigned int) viewport);
 
     State::Instance().slFGInputs.setConstants(values, (uint32_t) frame);
+    Reflex2Bridge::OnStreamlineConstants(values, (uint32_t) frame);
 
     return o_slSetConstants(values, frame, viewport);
 }
@@ -2102,7 +2114,8 @@ void StreamlineHooks::unhookInterposer()
 
 void StreamlineHooks::unhookInterposerLogOnly()
 {
-    if (o_slInit_logOnly == nullptr && o_slInit_sl1_logOnly == nullptr)
+    if (o_slInit_logOnly == nullptr && o_slInit_sl1_logOnly == nullptr && o_slSetTag == nullptr &&
+        o_slSetTagForFrame == nullptr && o_slSetConstants == nullptr)
         return;
 
     DetourTransactionBegin();
@@ -2114,6 +2127,15 @@ void StreamlineHooks::unhookInterposerLogOnly()
     if (o_slInit_sl1_logOnly)
         DetourDetach(&(PVOID&) o_slInit_sl1_logOnly, hkslInit_sl1_logOnly);
 
+    if (o_slSetTag)
+        DetourDetach(&(PVOID&) o_slSetTag, hkslSetTag);
+
+    if (o_slSetTagForFrame)
+        DetourDetach(&(PVOID&) o_slSetTagForFrame, hkslSetTagForFrame);
+
+    if (o_slSetConstants)
+        DetourDetach(&(PVOID&) o_slSetConstants, hkslSetConstants);
+
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)
     {
@@ -2123,6 +2145,9 @@ void StreamlineHooks::unhookInterposerLogOnly()
 
     o_slInit_logOnly = nullptr;
     o_slInit_sl1_logOnly = nullptr;
+    o_slSetTag = nullptr;
+    o_slSetTagForFrame = nullptr;
+    o_slSetConstants = nullptr;
 }
 
 // External FG: the game or the external unlocker owns Streamline and DLSS-G, so only slInit is detoured, and only to
@@ -2181,6 +2206,23 @@ void StreamlineHooks::hookInterposerLogOnly(HMODULE slInterposer)
     {
         o_slInit_logOnly = reinterpret_cast<decltype(&slInit)>(slInitAddress);
         DetourAttach(&(PVOID&) o_slInit_logOnly, hkslInit_logOnly);
+
+        if (Config::Instance()->Reflex2FrameWarp.value_or_default())
+        {
+            o_slSetTag =
+                reinterpret_cast<decltype(&slSetTag)>(KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetTag"));
+            o_slSetTagForFrame = reinterpret_cast<decltype(&slSetTagForFrame)>(
+                KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetTagForFrame"));
+            o_slSetConstants = reinterpret_cast<decltype(&slSetConstants)>(
+                KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetConstants"));
+
+            if (o_slSetTag)
+                DetourAttach(&(PVOID&) o_slSetTag, hkslSetTag);
+            if (o_slSetTagForFrame)
+                DetourAttach(&(PVOID&) o_slSetTagForFrame, hkslSetTagForFrame);
+            if (o_slSetConstants)
+                DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
+        }
     }
     else
     {
@@ -2301,7 +2343,8 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                     DetourAttach(&(PVOID&) o_slEvaluateFeature, hkslEvaluateFeature);
 
                 if (State::Instance().activeFgInput == FGInput::NvngxFG ||
-                    State::Instance().activeFgInput == FGInput::DLSSG)
+                    State::Instance().activeFgInput == FGInput::DLSSG ||
+                    Config::Instance()->Reflex2FrameWarp.value_or_default())
                 {
                     if (o_slSetTag != nullptr)
                         DetourAttach(&(PVOID&) o_slSetTag, hkslSetTag);

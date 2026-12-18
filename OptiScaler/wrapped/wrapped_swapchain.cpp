@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "wrapped_swapchain.h"
 #include <dlssnr/DlssNr.h>
+#include <low_latency/Reflex2Bridge.h>
 #include <hooks/DxgiSwapchainSizing.h>
 
 #include <Util.h>
@@ -510,6 +511,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             else if (isD3D11 && State::Instance().swapchainInteropApi == SwapchainInteropApi::None)
                 DlssNr::ApplyToFinishedPictureDx11(pSwapChain);
         }
+
+        if (cq != nullptr)
+            Reflex2Bridge::OnBeforePresent(pSwapChain, cq, static_cast<uint32_t>(_frameCounter));
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);

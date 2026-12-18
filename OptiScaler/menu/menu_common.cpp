@@ -35,6 +35,7 @@
 
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
+#include <low_latency/Reflex2Bridge.h>
 
 #include <version_check.h>
 
@@ -7265,6 +7266,44 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
 
     ImGui::SetNextItemWidth(150.0f * ctx.menuResScale);
     PopulateCombo("Force State", config->FN_ForceReflex, lowlatency_states);
+
+    ImGui::SeparatorText("Reflex 2 Frame Warp (D3D12)");
+
+    if (bool r2Enabled = config->Reflex2FrameWarp.value_or_default(); ImGui::Checkbox("Enable Frame Warp", &r2Enabled))
+        config->Reflex2FrameWarp = r2Enabled;
+
+    ImGui::SameLine();
+    ShowHelpMarker(
+        "Requires nvngx_latewarp.dll next to the game executable.\n"
+        "Enable in OptiScaler.ini ([Reflex2] FrameWarp=true) before launch if Streamline was not hooked at startup.");
+
+    if (float lr = config->Reflex2LatencyReduction.value_or_default();
+        ImGui::SliderFloat("Latency Reduction", &lr, 0.0f, 1.0f, "%.2f"))
+        config->Reflex2LatencyReduction = lr;
+
+    if (float maxAng = config->Reflex2MaxAngleDeg.value_or_default();
+        ImGui::SliderFloat("Max Warp Angle", &maxAng, 2.0f, 30.0f, "%.1f deg"))
+        config->Reflex2MaxAngleDeg = maxAng;
+
+    if (bool autoSens = config->Reflex2AutoSensitivity.value_or_default();
+        ImGui::Checkbox("Auto Sensitivity", &autoSens))
+        config->Reflex2AutoSensitivity = autoSens;
+
+    ImGui::SameLine();
+    if (bool pauseMenu = config->Reflex2SkipWhenCameraStill.value_or_default();
+        ImGui::Checkbox("Pause in Menus", &pauseMenu))
+        config->Reflex2SkipWhenCameraStill = pauseMenu;
+
+    if (config->Reflex2FrameWarp.value_or_default())
+    {
+        const auto st = Reflex2Bridge::GetStatus();
+        ImGui::Text("Status: %s (NGX: %s, Feature: %s)", st.statusText.c_str(), st.ngxReady ? "ready" : "off",
+                    st.featureCreated ? "ok" : "pending");
+        ImGui::Text("Frames: %llu warped / %llu skipped (%ux%u)", static_cast<unsigned long long>(st.warpedFrames),
+                    static_cast<unsigned long long>(st.skippedFrames), st.outputWidth, st.outputHeight);
+        ImGui::Text("Sensitivity: %.4f H / %.4f V deg/cnt | Last warp: %.2f, %.2f deg", st.measuredYawDegPerCount,
+                    st.measuredPitchDegPerCount, st.lastYawDeltaDeg, st.lastPitchDeltaDeg);
+    }
 }
 
 void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
