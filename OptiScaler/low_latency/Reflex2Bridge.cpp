@@ -504,15 +504,16 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             if (nowMs - g_lastStatsLogTickMs >= 5000ull)
             {
                 g_lastStatsLogTickMs = nowMs;
-                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
-                         "earlier={:.1f}ms, age={:.1f}ms), hudless={}, gunMask={}, liveMouse={}, "
+                LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), fg={}x, fgTiming=(base={:.1f}ms, "
+                         "span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), hudless={}, gunMask={}, liveMouse={}, "
                          "sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, "
                          "mouseEvents={}",
-                         st.warpedFrames, st.skippedFrames, st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs,
-                         st.lastEarlierMs, st.lastAnchorAgeMs, st.hudlessActive, st.gunMaskActive, st.liveMouseActive,
-                         st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
-                         st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg,
-                         st.lastPitchDeltaDeg, g_arrivedMouseEvents.load(std::memory_order_relaxed),
+                         st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips, st.detectedFgMultiplier,
+                         st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.hudlessActive,
+                         st.gunMaskActive, st.liveMouseActive, st.measuredYawDegPerCount,
+                         st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
+                         st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
+                         g_arrivedMouseEvents.load(std::memory_order_relaxed),
                          g_mouseEvents.load(std::memory_order_relaxed));
             }
         }
@@ -617,6 +618,13 @@ void RenderMenu(Config* config, float)
             config->Reflex2UseHudless = useHudless;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Separate static HUD from Streamline HUD-less buffers so crosshairs and UI do not warp.");
+
+        bool forceHudless1x = config->Reflex2ForceHudlessIn1x.value_or_default();
+        if (checkboxWrapped("1x HUD-less (Suppress FG)", &forceHudless1x, toggleWidth))
+            config->Reflex2ForceHudlessIn1x = forceHudless1x;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Keep DLSS FG on in-game while suppressing frame generation so the game continues "
+                              "submitting HUD-less frames for locked HUD in 1x mode. Uncheck to use FG normally.");
 
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
         if (float lr = config->Reflex2LatencyReduction.value_or_default();

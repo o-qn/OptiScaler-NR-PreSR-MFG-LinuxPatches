@@ -891,6 +891,7 @@ class Config
     // Reflex 2 Frame Warp
     CustomOptional<bool> Reflex2FrameWarp { false };
     CustomOptional<bool> Reflex2UseHudless { true };
+    CustomOptional<bool> Reflex2ForceHudlessIn1x { false };
     CustomOptional<float> Reflex2LatencyReduction { 1.0f };
     CustomOptional<float> Reflex2MaxAngleDeg { 20.0f };
     CustomOptional<bool> Reflex2AutoSensitivity { true };

@@ -1326,6 +1326,12 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
                     newOptions.mode = sl::DLSSGMode::eOn;
             }
         }
+        if (Config::Instance()->Reflex2FrameWarp.value_or_default() &&
+            Config::Instance()->Reflex2ForceHudlessIn1x.value_or_default() && newOptions.mode != sl::DLSSGMode::eOff)
+        {
+            newOptions.mode = sl::DLSSGMode::eOff;
+            newOptions.numFramesToGenerate = 0;
+        }
         const auto result = (state.activeFgInput == FGInput::DLSSG || o_slDLSSGSetOptions == nullptr)
                                 ? sl::Result::eOk
                                 : NoteDlssgOptionsResult(o_slDLSSGSetOptions(viewport, newOptions));
