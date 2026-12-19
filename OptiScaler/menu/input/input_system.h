@@ -230,4 +230,6 @@ bool ShouldBlockVirtualKey(int vk);
 bool IsExternalVirtualMouseAuthoritative();
 InputAcquisitionMode GetInputAcquisitionMode();
 
+void EnsureReflex2LiveMouseTakeover();
+
 } // namespace OptiInput

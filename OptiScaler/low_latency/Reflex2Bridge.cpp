@@ -5,6 +5,7 @@
 #include <Config.h>
 #include <Logger.h>
 #include <Util.h>
+#include <menu/input/input_system.h>
 #include <menu/menu_common.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/NVNGX_Proxy.h>
@@ -44,6 +45,7 @@ bool g_loggedFirstMouse = false;
 bool g_loggedFirstSimStart = false;
 bool g_loggedFirstPresentStart = false;
 std::atomic<uint64_t> g_mouseEvents { 0 };
+std::atomic<uint64_t> g_arrivedMouseEvents { 0 };
 ULONGLONG g_lastStatsLogTickMs = 0;
 
 PFN_D3D12_Init_Ext g_ngxInitExt = nullptr;
@@ -296,6 +298,29 @@ void OnRawMouseDelta(int32_t dx, int32_t dy)
     g_engine.onRawMouseDelta(dx, dy);
 }
 
+uint64_t OnRawMouseArrived(int32_t dx, int32_t dy)
+{
+    if ((dx == 0 && dy == 0) || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return g_engine.currentRawMouseSeq();
+
+    if (!g_loggedFirstMouse)
+    {
+        g_loggedFirstMouse = true;
+        LOG_INFO("Reflex2: first live raw mouse arrival observed ({}, {})", dx, dy);
+    }
+
+    g_arrivedMouseEvents.fetch_add(1, std::memory_order_relaxed);
+    return g_engine.onRawMouseArrived(dx, dy);
+}
+
+void OnRawMouseConsumed(uint64_t seq)
+{
+    if (seq != 0)
+        g_engine.onRawMouseConsumed(seq);
+}
+
+uint64_t CurrentRawMouseSeq() { return g_engine.currentRawMouseSeq(); }
+
 void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t frameId,
                       ID3D12GraphicsCommandList* cmdList)
 {
@@ -452,6 +477,9 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     }
     lock.unlock();
 
+    if (g_engine.isInitialized())
+        OptiInput::EnsureReflex2LiveMouseTakeover();
+
     IDXGISwapChain3* sc3 = nullptr;
     if (FAILED(pSwapChain->QueryInterface(IID_PPV_ARGS(&sc3))) || !sc3)
         return;
@@ -476,12 +504,14 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             if (nowMs - g_lastStatsLogTickMs >= 5000ull)
             {
                 g_lastStatsLogTickMs = nowMs;
-                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, hudless={}, gunMask={}, "
-                         "sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, mouseEvents={}",
+                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, hudless={}, gunMask={}, liveMouse={}, "
+                         "sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, "
+                         "mouseEvents={}",
                          st.warpedFrames, st.skippedFrames, st.detectedFgMultiplier, st.hudlessActive, st.gunMaskActive,
-                         st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
+                         st.liveMouseActive, st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
                          st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg,
-                         st.lastPitchDeltaDeg, g_mouseEvents.load(std::memory_order_relaxed));
+                         st.lastPitchDeltaDeg, g_arrivedMouseEvents.load(std::memory_order_relaxed),
+                         g_mouseEvents.load(std::memory_order_relaxed));
             }
         }
         backbuffer->Release();
@@ -611,6 +641,7 @@ void Shutdown()
     g_loggedFirstSimStart = false;
     g_loggedFirstPresentStart = false;
     g_mouseEvents.store(0, std::memory_order_relaxed);
+    g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
     g_lastStatsLogTickMs = 0;
 }
 

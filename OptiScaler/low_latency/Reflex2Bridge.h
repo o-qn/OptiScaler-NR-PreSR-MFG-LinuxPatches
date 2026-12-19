@@ -25,6 +25,9 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
 void OnStreamlineEvaluate(uint32_t featureId, uint32_t frameId, ID3D12GraphicsCommandList* cmdList);
 void OnStreamlineMarker(uint32_t marker, uint32_t frameId);
 void OnRawMouseDelta(int32_t dx, int32_t dy);
+uint64_t OnRawMouseArrived(int32_t dx, int32_t dy);
+void OnRawMouseConsumed(uint64_t seq);
+uint64_t CurrentRawMouseSeq();
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId);
 void RetryInit();
 void RenderMenu(Config* config, float menuResScale);
