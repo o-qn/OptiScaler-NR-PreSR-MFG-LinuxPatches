@@ -504,11 +504,13 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             if (nowMs - g_lastStatsLogTickMs >= 5000ull)
             {
                 g_lastStatsLogTickMs = nowMs;
-                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, hudless={}, gunMask={}, liveMouse={}, "
+                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
+                         "earlier={:.1f}ms, age={:.1f}ms), hudless={}, gunMask={}, liveMouse={}, "
                          "sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, "
                          "mouseEvents={}",
-                         st.warpedFrames, st.skippedFrames, st.detectedFgMultiplier, st.hudlessActive, st.gunMaskActive,
-                         st.liveMouseActive, st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
+                         st.warpedFrames, st.skippedFrames, st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs,
+                         st.lastEarlierMs, st.lastAnchorAgeMs, st.hudlessActive, st.gunMaskActive, st.liveMouseActive,
+                         st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
                          st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg,
                          st.lastPitchDeltaDeg, g_arrivedMouseEvents.load(std::memory_order_relaxed),
                          g_mouseEvents.load(std::memory_order_relaxed));
