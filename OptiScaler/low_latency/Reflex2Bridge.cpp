@@ -18,6 +18,7 @@
 #include <dxgi1_4.h>
 #include <imgui/imgui.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -42,6 +43,8 @@ bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
 bool g_loggedFirstSimStart = false;
 bool g_loggedFirstPresentStart = false;
+std::atomic<uint64_t> g_mouseEvents { 0 };
+ULONGLONG g_lastStatsLogTickMs = 0;
 
 PFN_D3D12_Init_Ext g_ngxInitExt = nullptr;
 PFN_D3D12_AllocateParameters g_ngxAllocateParams = nullptr;
@@ -289,6 +292,7 @@ void OnRawMouseDelta(int32_t dx, int32_t dy)
         LOG_INFO("Reflex2: first host raw mouse delta observed ({}, {})", dx, dy);
     }
 
+    g_mouseEvents.fetch_add(1, std::memory_order_relaxed);
     g_engine.onRawMouseDelta(dx, dy);
 }
 
@@ -457,14 +461,28 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
     {
         const bool warped = g_engine.onBeforePresent(cq, backbuffer, frameId);
-        if (warped && !g_loggedFirstWarp)
+        if (warped)
         {
-            g_loggedFirstWarp = true;
             const auto st = g_engine.status();
-            const auto bbDesc = backbuffer->GetDesc();
-            LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, gunMask={}, depthSnap={})",
-                     st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format), st.hudlessActive,
-                     st.gunMaskActive, st.usingDepthSnapshot);
+            if (!g_loggedFirstWarp)
+            {
+                g_loggedFirstWarp = true;
+                const auto bbDesc = backbuffer->GetDesc();
+                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, gunMask={}, depthSnap={})",
+                         st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format), st.hudlessActive,
+                         st.gunMaskActive, st.usingDepthSnapshot);
+            }
+            const ULONGLONG nowMs = GetTickCount64();
+            if (nowMs - g_lastStatsLogTickMs >= 5000ull)
+            {
+                g_lastStatsLogTickMs = nowMs;
+                LOG_INFO("Reflex2 stats: warped={}, skipped={}, fg={}x, hudless={}, gunMask={}, "
+                         "sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, mouseEvents={}",
+                         st.warpedFrames, st.skippedFrames, st.detectedFgMultiplier, st.hudlessActive, st.gunMaskActive,
+                         st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
+                         st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg,
+                         st.lastPitchDeltaDeg, g_mouseEvents.load(std::memory_order_relaxed));
+            }
         }
         backbuffer->Release();
     }
@@ -592,6 +610,8 @@ void Shutdown()
     g_loggedFirstMouse = false;
     g_loggedFirstSimStart = false;
     g_loggedFirstPresentStart = false;
+    g_mouseEvents.store(0, std::memory_order_relaxed);
+    g_lastStatsLogTickMs = 0;
 }
 
 } // namespace Reflex2Bridge

@@ -838,12 +838,28 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
             ApplyRawInputSanitizeActionLocked(*input, decision.Action, decision.AllowedMouseButtonUpFlags);
 
             static HRAWINPUT lastObservedHandle = nullptr;
+            static LARGE_INTEGER lastObservedQpc {};
+            static const LARGE_INTEGER qpcFreq = []()
+            {
+                LARGE_INTEGER f {};
+                QueryPerformanceFrequency(&f);
+                return f;
+            }();
             if (decision.Action == RawSanitizeAction::Pass && input->header.dwType == RIM_TYPEMOUSE &&
                 (input->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
-                (input->data.mouse.lLastX != 0 || input->data.mouse.lLastY != 0) && rawInput != lastObservedHandle)
+                (input->data.mouse.lLastX != 0 || input->data.mouse.lLastY != 0))
             {
-                lastObservedHandle = rawInput;
-                Reflex2Bridge::OnRawMouseDelta(input->data.mouse.lLastX, input->data.mouse.lLastY);
+                LARGE_INTEGER nowQpc {};
+                QueryPerformanceCounter(&nowQpc);
+                const bool isSameRecentHandle =
+                    (rawInput == lastObservedHandle) && qpcFreq.QuadPart > 0 &&
+                    ((nowQpc.QuadPart - lastObservedQpc.QuadPart) * 1000000LL / qpcFreq.QuadPart) < 250LL;
+                if (!isSameRecentHandle)
+                {
+                    lastObservedHandle = rawInput;
+                    lastObservedQpc = nowQpc;
+                    Reflex2Bridge::OnRawMouseDelta(input->data.mouse.lLastX, input->data.mouse.lLastY);
+                }
             }
         }
     }
