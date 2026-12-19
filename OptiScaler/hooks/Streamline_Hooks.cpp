@@ -1330,7 +1330,6 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
             Config::Instance()->Reflex2ForceHudlessIn1x.value_or_default() && newOptions.mode != sl::DLSSGMode::eOff)
         {
             newOptions.mode = sl::DLSSGMode::eOff;
-            newOptions.numFramesToGenerate = 0;
         }
         const auto result = (state.activeFgInput == FGInput::DLSSG || o_slDLSSGSetOptions == nullptr)
                                 ? sl::Result::eOk
