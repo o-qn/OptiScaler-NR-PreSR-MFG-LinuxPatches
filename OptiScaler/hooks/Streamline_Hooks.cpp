@@ -359,6 +359,44 @@ static sl::Result dummy_slDLSSGSetOptions(const sl::ViewportHandle& viewport, co
     return sl::Result::eOk;
 }
 
+namespace
+{
+using PFnSlPCLSetMarkerReflex2 = decltype(&slPCLSetMarker);
+PFnSlPCLSetMarkerReflex2 g_oReflex2_slPCLSetMarker = nullptr;
+PFnSlPCLSetMarkerReflex2 g_oReflex2_slReflexSetMarker = nullptr;
+
+sl::Result hkReflex2_slPCLSetMarkerCommon(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
+    return g_oReflex2_slPCLSetMarker ? g_oReflex2_slPCLSetMarker(marker, frame) : sl::Result::eOk;
+}
+
+sl::Result hkReflex2_slReflexSetMarkerCommon(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
+    return g_oReflex2_slReflexSetMarker ? g_oReflex2_slReflexSetMarker(marker, frame) : sl::Result::eOk;
+}
+
+void wrapReflex2MarkerFunction(const char* functionName, void*& function)
+{
+    if (function == nullptr || functionName == nullptr || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    if (strcmp(functionName, "slPCLSetMarker") == 0 &&
+        function != reinterpret_cast<void*>(&hkReflex2_slPCLSetMarkerCommon))
+    {
+        g_oReflex2_slPCLSetMarker = reinterpret_cast<PFnSlPCLSetMarkerReflex2>(function);
+        function = reinterpret_cast<void*>(&hkReflex2_slPCLSetMarkerCommon);
+    }
+    else if (strcmp(functionName, "slReflexSetMarker") == 0 &&
+             function != reinterpret_cast<void*>(&hkReflex2_slReflexSetMarkerCommon))
+    {
+        g_oReflex2_slReflexSetMarker = reinterpret_cast<PFnSlPCLSetMarkerReflex2>(function);
+        function = reinterpret_cast<void*>(&hkReflex2_slReflexSetMarkerCommon);
+    }
+}
+} // namespace
+
 sl::Result StreamlineHooks::hkslGetFeatureFunction(sl::Feature feature, const char* functionName, void*& function)
 {
     if (!State::Instance().externalFrameGeneration && feature == sl::kFeatureDLSS_G)
@@ -393,6 +431,9 @@ sl::Result StreamlineHooks::hkslGetFeatureFunction(sl::Feature feature, const ch
             return sl::Result::eOk;
         }
     }
+
+    if (result == sl::Result::eOk)
+        wrapReflex2MarkerFunction(functionName, function);
 
     return result;
 }
@@ -2128,24 +2169,9 @@ namespace
 {
 using PFnSlEvaluateFeature = decltype(&slEvaluateFeature);
 using PFnSlGetFeatureFunction = decltype(&slGetFeatureFunction);
-using PFnSlPCLSetMarker = decltype(&slPCLSetMarker);
 
 PFnSlEvaluateFeature o_slEvaluateFeature_logOnly = nullptr;
 PFnSlGetFeatureFunction o_slGetFeatureFunction_logOnly = nullptr;
-PFnSlPCLSetMarker o_reflex2_slPCLSetMarker = nullptr;
-PFnSlPCLSetMarker o_reflex2_slReflexSetMarker = nullptr;
-
-sl::Result hkReflex2_slPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
-{
-    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
-    return o_reflex2_slPCLSetMarker ? o_reflex2_slPCLSetMarker(marker, frame) : sl::Result::eOk;
-}
-
-sl::Result hkReflex2_slReflexSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
-{
-    Reflex2Bridge::OnStreamlineMarker(static_cast<uint32_t>(marker), static_cast<uint32_t>(frame));
-    return o_reflex2_slReflexSetMarker ? o_reflex2_slReflexSetMarker(marker, frame) : sl::Result::eOk;
-}
 
 sl::Result hkslEvaluateFeature_logOnly(sl::Feature feature, const sl::FrameToken& frame,
                                        const sl::BaseStructure** inputs, uint32_t numInputs,
@@ -2165,20 +2191,8 @@ sl::Result hkslGetFeatureFunction_logOnly(sl::Feature feature, const char* funct
     const sl::Result result = o_slGetFeatureFunction_logOnly
                                   ? o_slGetFeatureFunction_logOnly(feature, functionName, function)
                                   : sl::Result::eErrorMissingInputParameter;
-    if (result == sl::Result::eOk && function != nullptr && functionName != nullptr &&
-        Config::Instance()->Reflex2FrameWarp.value_or_default())
-    {
-        if (feature == sl::kFeaturePCL && strcmp(functionName, "slPCLSetMarker") == 0)
-        {
-            o_reflex2_slPCLSetMarker = reinterpret_cast<PFnSlPCLSetMarker>(function);
-            function = reinterpret_cast<void*>(&hkReflex2_slPCLSetMarker);
-        }
-        else if (feature == sl::kFeatureReflex && strcmp(functionName, "slReflexSetMarker") == 0)
-        {
-            o_reflex2_slReflexSetMarker = reinterpret_cast<PFnSlPCLSetMarker>(function);
-            function = reinterpret_cast<void*>(&hkReflex2_slReflexSetMarker);
-        }
-    }
+    if (result == sl::Result::eOk)
+        wrapReflex2MarkerFunction(functionName, function);
     return result;
 }
 } // namespace
@@ -2228,8 +2242,8 @@ void StreamlineHooks::unhookInterposerLogOnly()
     o_slSetConstants = nullptr;
     o_slEvaluateFeature_logOnly = nullptr;
     o_slGetFeatureFunction_logOnly = nullptr;
-    o_reflex2_slPCLSetMarker = nullptr;
-    o_reflex2_slReflexSetMarker = nullptr;
+    g_oReflex2_slPCLSetMarker = nullptr;
+    g_oReflex2_slReflexSetMarker = nullptr;
 }
 
 // External FG: the game or the external unlocker owns Streamline and DLSS-G, so only slInit is detoured, and only to

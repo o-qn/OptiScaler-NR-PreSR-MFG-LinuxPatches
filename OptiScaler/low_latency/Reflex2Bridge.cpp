@@ -40,6 +40,8 @@ bool g_loggedFirstCamera = false;
 bool g_loggedFirstDepth = false;
 bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
+bool g_loggedFirstSimStart = false;
+bool g_loggedFirstPresentStart = false;
 
 PFN_D3D12_Init_Ext g_ngxInitExt = nullptr;
 PFN_D3D12_AllocateParameters g_ngxAllocateParams = nullptr;
@@ -385,9 +387,23 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
 
     // 0 = eSimulationStart, 4 = ePresentStart
     if (marker == 0u)
+    {
+        if (!g_loggedFirstSimStart)
+        {
+            g_loggedFirstSimStart = true;
+            LOG_INFO("Reflex2: first eSimulationStart marker received (frame={})", frameId);
+        }
         g_engine.onSimulationStart(frameId);
+    }
     else if (marker == 4u)
+    {
+        if (!g_loggedFirstPresentStart)
+        {
+            g_loggedFirstPresentStart = true;
+            LOG_INFO("Reflex2: first ePresentStart marker received (frame={})", frameId);
+        }
         g_engine.onPresentStart(frameId);
+    }
 }
 
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId)
@@ -446,8 +462,9 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             g_loggedFirstWarp = true;
             const auto st = g_engine.status();
             const auto bbDesc = backbuffer->GetDesc();
-            LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={})", st.outputWidth, st.outputHeight,
-                     static_cast<uint32_t>(bbDesc.Format), st.hudlessActive);
+            LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, gunMask={}, depthSnap={})",
+                     st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format), st.hudlessActive,
+                     st.gunMaskActive, st.usingDepthSnapshot);
         }
         backbuffer->Release();
     }
@@ -499,21 +516,24 @@ void RenderMenu(Config* config, float)
         {
             if (st.detectedFgMultiplier > 1)
             {
-                ImGui::TextWrapped("Active - %ux%u (FG %ux%s) | %llu warped / %llu skipped", st.outputWidth,
+                ImGui::TextWrapped("Active - %ux%u (FG %ux%s%s) | %llu warped / %llu skipped", st.outputWidth,
                                    st.outputHeight, st.detectedFgMultiplier, st.hudlessActive ? ", HUD-less" : "",
+                                   st.gunMaskActive ? ", gun mask" : "",
                                    static_cast<unsigned long long>(st.warpedFrames),
                                    static_cast<unsigned long long>(st.skippedFrames));
             }
             else
             {
-                ImGui::TextWrapped("Active - %ux%u (%s) | %llu warped / %llu skipped", st.outputWidth, st.outputHeight,
-                                   st.hudlessActive ? "HUD-less" : "base",
+                ImGui::TextWrapped("Active - %ux%u (%s%s) | %llu warped / %llu skipped", st.outputWidth,
+                                   st.outputHeight, st.hudlessActive ? "HUD-less" : "base",
+                                   st.gunMaskActive ? ", gun mask" : "",
                                    static_cast<unsigned long long>(st.warpedFrames),
                                    static_cast<unsigned long long>(st.skippedFrames));
             }
-            ImGui::TextDisabled("Sensitivity: %.4f H / %.4f V deg/cnt | Last warp: %.2f, %.2f deg",
-                                st.measuredYawDegPerCount, st.measuredPitchDegPerCount, st.lastYawDeltaDeg,
-                                st.lastPitchDeltaDeg);
+            ImGui::TextDisabled("Sens: %.4f H (%s) / %.4f V (%s) deg/cnt | Last: %.2f, %.2f deg",
+                                st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
+                                st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating",
+                                st.lastYawDeltaDeg, st.lastPitchDeltaDeg);
         }
         else
         {
@@ -570,6 +590,8 @@ void Shutdown()
     g_loggedFirstDepth = false;
     g_loggedFirstHudless = false;
     g_loggedFirstMouse = false;
+    g_loggedFirstSimStart = false;
+    g_loggedFirstPresentStart = false;
 }
 
 } // namespace Reflex2Bridge
