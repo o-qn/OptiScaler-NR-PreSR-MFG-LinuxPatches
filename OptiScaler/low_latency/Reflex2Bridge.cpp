@@ -205,6 +205,7 @@ void syncConfigToEngine()
     reflex2::WarpConfig wc {};
     wc.enabled = cfg->Reflex2FrameWarp.value_or_default();
     wc.useHudless = cfg->Reflex2UseHudless.value_or_default();
+    wc.autoStaticHud = cfg->Reflex2AutoStaticHud.value_or_default();
     wc.latencyReduction = cfg->Reflex2LatencyReduction.value_or_default();
     wc.inputDelayMs = cfg->Reflex2InputDelayMs.value_or_default();
     wc.maxAngleDeg = cfg->Reflex2MaxAngleDeg.value_or_default();
@@ -626,9 +627,10 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             {
                 g_loggedFirstWarp = true;
                 const auto bbDesc = backbuffer->GetDesc();
-                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, gunMask={}, depthSnap={})",
+                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, autoHud={}, gunMask={}, "
+                         "depthSnap={})",
                          st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format), st.hudlessActive,
-                         st.gunMaskActive, st.usingDepthSnapshot);
+                         st.temporalHudActive, st.gunMaskActive, st.usingDepthSnapshot);
             }
             const ULONGLONG nowMs = GetTickCount64();
             if (nowMs - g_lastStatsLogTickMs >= 5000ull)
@@ -636,13 +638,13 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
                 g_lastStatsLogTickMs = nowMs;
                 LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), fg={}x, fgTiming=(base={:.1f}ms, "
                          "span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), "
-                         "hudless={}, gunMask={}, blur={}, delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
+                         "hudless={}, autoHud={}, gunMask={}, blur={}, delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
                          "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
                          "arrivedEvents={}, mouseEvents={}",
                          st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips, st.detectedFgMultiplier,
                          st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
-                         st.nativeTurnLatencyMs, st.hudlessActive, st.gunMaskActive, st.edgeBlurActive,
-                         Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+                         st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
+                         st.edgeBlurActive, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
                          Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
                          Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
                          st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
@@ -737,9 +739,9 @@ void RenderMenu(Config* config, float menuResScale)
             }
             else
             {
+                const char* hudMode = st.hudlessActive ? "HUD-less" : (st.temporalHudActive ? "auto HUD" : "base");
                 Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s%s) | %llu warped / %llu skipped",
-                                         st.outputWidth, st.outputHeight, st.hudlessActive ? "HUD-less" : "base",
-                                         st.gunMaskActive ? ", gun mask" : "",
+                                         st.outputWidth, st.outputHeight, hudMode, st.gunMaskActive ? ", gun mask" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
@@ -820,6 +822,13 @@ void RenderMenu(Config* config, float menuResScale)
             config->Reflex2EdgeBlur = edgeBlur;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Soften exposed/inpainted strips at the screen edges during fast turns.");
+
+        bool autoStaticHud = config->Reflex2AutoStaticHud.value_or_default();
+        if (checkboxWrapped("Auto Static HUD (1x)", &autoStaticHud, toggleWidth, disableControls))
+            config->Reflex2AutoStaticHud = autoStaticHud;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Temporally detect and lock screen-static HUD pixels via NoWarpMask in steady 1x "
+                              "mode when Streamline HUD-less buffers are unavailable (such as External FG mode).");
 
         if (state.externalFrameGeneration && runtimeAvailable)
         {

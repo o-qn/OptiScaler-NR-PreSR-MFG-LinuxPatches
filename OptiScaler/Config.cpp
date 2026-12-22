@@ -1180,6 +1180,7 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             Reflex2FrameWarp.set_from_config(readBool("Reflex2", "FrameWarp"));
             Reflex2UseHudless.set_from_config(readBool("Reflex2", "UseHudless"));
+            Reflex2AutoStaticHud.set_from_config(readBool("Reflex2", "AutoStaticHud"));
             Reflex2ForceHudlessIn1x.set_from_config(readBool("Reflex2", "ForceHudlessIn1x"));
             Reflex2LatencyReduction.set_from_config(readFloat("Reflex2", "LatencyReduction"));
             Reflex2InputDelayMs.set_from_config(readFloat("Reflex2", "InputDelayMs"));
@@ -2268,6 +2269,8 @@ bool Config::SaveIni(std::filesystem::path destination)
     {
         ini.SetValue("Reflex2", "FrameWarp", GetBoolValue(Instance()->Reflex2FrameWarp.value_for_config()).c_str());
         ini.SetValue("Reflex2", "UseHudless", GetBoolValue(Instance()->Reflex2UseHudless.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "AutoStaticHud",
+                     GetBoolValue(Instance()->Reflex2AutoStaticHud.value_for_config()).c_str());
         ini.SetValue("Reflex2", "ForceHudlessIn1x",
                      GetBoolValue(Instance()->Reflex2ForceHudlessIn1x.value_for_config()).c_str());
         ini.SetValue("Reflex2", "LatencyReduction",
