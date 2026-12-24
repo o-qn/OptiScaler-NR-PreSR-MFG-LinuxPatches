@@ -217,6 +217,7 @@ void syncConfigToEngine()
     wc.gunMaskDistanceMeters = cfg->Reflex2GunMaskDistanceMeters.value_or_default();
     wc.edgeBlur = cfg->Reflex2EdgeBlur.value_or_default();
     wc.edgeBlurStrength = cfg->Reflex2EdgeBlurStrength.value_or_default();
+    wc.mirrorEdgePadPx = static_cast<uint32_t>(std::clamp(cfg->Reflex2MirrorEdgePadPx.value_or_default(), 0, 128));
     wc.overscanZoomIn = cfg->Reflex2OverscanZoomIn.value_or_default();
     wc.debugZoomOut = g_debugZoomOut;
     const int timingVal = cfg->Reflex2FgTimingMode.value_or_default();
@@ -816,14 +817,15 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
                 g_lastStatsLogTickMs = nowMs;
                 LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), src={}, mv={}, fg={}x, "
                          "fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
-                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, blur={}, delay={:.0f}ms, gun={:.2f}m, "
-                         "overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) "
-                         "deg, arrivedEvents={}, mouseEvents={}",
+                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, blur={}, pad={}, delay={:.0f}ms, "
+                         "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
+                         "lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, mouseEvents={}",
                          st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips,
                          st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.detectedFgMultiplier,
                          st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
                          st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
-                         st.edgeBlurActive, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+                         st.edgeBlurActive, st.mirrorEdgePadActive,
+                         Config::Instance()->Reflex2InputDelayMs.value_or_default(),
                          Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
                          Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
                          st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
@@ -910,18 +912,20 @@ void RenderMenu(Config* config, float menuResScale)
         {
             if (st.detectedFgMultiplier > 1)
             {
-                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (FG %ux%s%s) | %llu warped / %llu skipped",
+                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (FG %ux%s%s%s) | %llu warped / %llu skipped",
                                          st.outputWidth, st.outputHeight, st.detectedFgMultiplier,
                                          st.hudlessActive ? ", HUD-less" : "", st.gunMaskActive ? ", gun mask" : "",
+                                         st.mirrorEdgePadActive ? ", pad" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
             else
             {
                 const char* hudMode = st.hudlessActive ? "HUD-less" : (st.temporalHudActive ? "auto HUD" : "base");
-                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s) | %llu warped / %llu skipped",
+                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s%s) | %llu warped / %llu skipped",
                                          st.outputWidth, st.outputHeight, st.usingUniversalCamera ? "MV" : "SL",
                                          hudMode, st.gunMaskActive ? ", gun mask" : "",
+                                         st.mirrorEdgePadActive ? ", pad" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
@@ -1049,8 +1053,19 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::SliderFloat("Gun Mask Depth", &gunDist, 0.0f, 2.0f, "%.2f m"))
             config->Reflex2GunMaskDistanceMeters = gunDist;
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Exclude first-person weapons/hands nearer than this distance (0 disables). Increase "
-                              "for long rifle barrels.");
+            ImGui::SetTooltip("Exclude first-person weapons/hands nearer than this distance (set 0.00 m for "
+                              "3rd-person games). Increase for long rifle barrels.");
+
+        ImGui::SetNextItemWidth(sliderWidth);
+        if (int padPx = config->Reflex2MirrorEdgePadPx.value_or_default();
+            ImGui::SliderInt("Mirrored Edge Pad", &padPx, 0, 128, "%d px"))
+        {
+            padPx = ((padPx + 4) / 8) * 8;
+            config->Reflex2MirrorEdgePadPx = std::clamp(padPx, 0, 128);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Pads colour and depth with mirrored borders before Frame Warp so edges do not tear "
+                              "or smear (~25 MB VRAM when enabled, no FOV crop). Overrides Edge Blur while active.");
 
         ImGui::SetNextItemWidth(sliderWidth);
         if (float overscanPct = config->Reflex2OverscanZoomIn.value_or_default() * 100.0f;
@@ -1063,8 +1078,11 @@ void RenderMenu(Config* config, float menuResScale)
 
         ImGui::SetNextItemWidth(sliderWidth);
         if (float maxAng = config->Reflex2MaxAngleDeg.value_or_default();
-            ImGui::SliderFloat("Max Warp Angle", &maxAng, 2.0f, 30.0f, "%.1f deg"))
+            ImGui::SliderFloat("Max Warp Angle", &maxAng, 1.0f, 30.0f, "%.1f deg"))
             config->Reflex2MaxAngleDeg = maxAng;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Caps the per-frame warp angle. 1.5-1.9 deg stays inside Latewarp's cleanest kernel "
+                              "(recommended for 3rd-person games). 10-20 deg suits fast 1st-person flicks.");
 
         if (ImGui::TreeNode("Advanced / Debug"))
         {

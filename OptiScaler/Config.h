@@ -903,6 +903,7 @@ class Config
     CustomOptional<float> Reflex2GunMaskDistanceMeters { 0.75f };
     CustomOptional<bool> Reflex2EdgeBlur { false };
     CustomOptional<float> Reflex2EdgeBlurStrength { 0.5f };
+    CustomOptional<int> Reflex2MirrorEdgePadPx { 0 };
     CustomOptional<float> Reflex2OverscanZoomIn { 0.0f };
     CustomOptional<int> Reflex2FgTimingMode { 0 };
     CustomOptional<int> Reflex2ToggleKey { UnboundKey };

@@ -1188,6 +1188,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             Reflex2GunMaskDistanceMeters.set_from_config(readFloat("Reflex2", "GunMaskDistanceMeters"));
             Reflex2EdgeBlur.set_from_config(readBool("Reflex2", "EdgeBlur"));
             Reflex2EdgeBlurStrength.set_from_config(readFloat("Reflex2", "EdgeBlurStrength"));
+            Reflex2MirrorEdgePadPx.set_from_config(readInt("Reflex2", "MirrorEdgePadPx"));
             Reflex2OverscanZoomIn.set_from_config(readFloat("Reflex2", "OverscanZoomIn"));
             Reflex2FgTimingMode.set_from_config(readInt("Reflex2", "FgTimingMode"));
             Reflex2ToggleKey.set_from_config(readInt("Reflex2", "ToggleKey"));
@@ -2289,6 +2290,8 @@ bool Config::SaveIni(std::filesystem::path destination)
         ini.SetValue("Reflex2", "EdgeBlur", GetBoolValue(Instance()->Reflex2EdgeBlur.value_for_config()).c_str());
         ini.SetValue("Reflex2", "EdgeBlurStrength",
                      GetFloatValue(Instance()->Reflex2EdgeBlurStrength.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "MirrorEdgePadPx",
+                     GetIntValue(Instance()->Reflex2MirrorEdgePadPx.value_for_config()).c_str());
         ini.SetValue("Reflex2", "OverscanZoomIn",
                      GetFloatValue(Instance()->Reflex2OverscanZoomIn.value_for_config()).c_str());
         ini.SetValue("Reflex2", "FgTimingMode",
