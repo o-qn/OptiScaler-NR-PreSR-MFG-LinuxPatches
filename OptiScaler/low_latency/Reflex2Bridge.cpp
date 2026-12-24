@@ -49,6 +49,10 @@ bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
 bool g_loggedFirstSimStart = false;
 bool g_loggedFirstPresentStart = false;
+bool g_loggedFirstUpscaler = false;
+bool g_loggedFirstReflexMarker = false;
+std::atomic<bool> g_sawUpscalerInputs { false };
+std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
 std::atomic<uint64_t> g_mouseEvents { 0 };
 std::atomic<uint64_t> g_arrivedMouseEvents { 0 };
 ULONGLONG g_lastStatsLogTickMs = 0;
@@ -219,6 +223,14 @@ void syncConfigToEngine()
     wc.fgTimingMode = (timingVal == 1)   ? reflex2::FgTimingMode::Original
                       : (timingVal == 2) ? reflex2::FgTimingMode::Spaced
                                          : reflex2::FgTimingMode::Auto;
+    const int camSrcVal = cfg->Reflex2CameraSource.value_or_default();
+    wc.cameraSource = (camSrcVal == 1)   ? reflex2::CameraSourceMode::Streamline
+                      : (camSrcVal == 2) ? reflex2::CameraSourceMode::Universal
+                                         : reflex2::CameraSourceMode::Auto;
+    wc.manualFovDeg = cfg->Reflex2ManualFovDeg.value_or_default();
+    wc.sensitivityYawDegPerCount = cfg->Reflex2ManualSensYaw.value_or_default();
+    wc.sensitivityPitchDegPerCount = cfg->Reflex2ManualSensPitch.value_or_default();
+    wc.invertY = cfg->Reflex2InvertY.value_or_default();
     wc.autoSensitivity = cfg->Reflex2AutoSensitivity.value_or_default();
     wc.skipWhenCameraStill = cfg->Reflex2SkipWhenCameraStill.value_or_default();
     g_engine.setConfig(wc);
@@ -521,6 +533,8 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
         (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
         return;
 
+    g_lastStreamlineMarkerTickMs.store(GetTickCount64(), std::memory_order_release);
+
     // 0 = eSimulationStart, 4 = ePresentStart
     if (marker == 0u)
     {
@@ -540,6 +554,137 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
         }
         g_engine.onPresentStart(frameId);
     }
+}
+
+void OnReflexMarker(uint32_t marker, uint32_t frameId)
+{
+    if (!IsRuntimeAvailable() ||
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
+        return;
+
+    // Prefer Streamline markers when active so exact sl::FrameToken IDs stay untouched.
+    const uint64_t lastSlMs = g_lastStreamlineMarkerTickMs.load(std::memory_order_acquire);
+    if (lastSlMs != 0 && (GetTickCount64() - lastSlMs) < 1000ull)
+        return;
+
+    // NVAPI: 0 = SIMULATION_START, 4 = PRESENT_START
+    if (marker == 0u)
+    {
+        if (!g_loggedFirstReflexMarker)
+        {
+            g_loggedFirstReflexMarker = true;
+            LOG_INFO("Reflex2: first NVAPI SIMULATION_START marker received (frame={})", frameId);
+        }
+        g_engine.onSimulationStart(frameId);
+    }
+    else if (marker == 4u)
+    {
+        g_engine.onPresentStart(frameId);
+    }
+}
+
+void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* params,
+                            ID3D12Resource* depth, ID3D12Resource* motionVectors, uint32_t depthState, uint32_t mvState,
+                            uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH, bool depthInverted,
+                            bool lowResMv, uint32_t frameId)
+{
+    (void) device;
+    if (!cmdList || !depth || !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    g_sawUpscalerInputs.store(true, std::memory_order_release);
+    if (!g_engine.isInitialized())
+        return;
+
+    float mvScaleX = 1.0f;
+    float mvScaleY = 1.0f;
+    float fovYRad = 0.0f;
+    float nearPlane = Config::Instance()->FsrCameraNear.value_or_default();
+    float farPlane = Config::Instance()->FsrCameraFar.value_or_default();
+    if (params)
+    {
+        float sx = 1.0f;
+        float sy = 1.0f;
+        if (params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &sx) == NVSDK_NGX_Result_Success && std::isfinite(sx) &&
+            std::fabs(sx) > 1e-6f)
+            mvScaleX = sx;
+        if (params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &sy) == NVSDK_NGX_Result_Success && std::isfinite(sy) &&
+            std::fabs(sy) > 1e-6f)
+            mvScaleY = sy;
+
+        float paramFov = 0.0f;
+        if (params->Get(OptiKeys::FSR_CameraFovVertical, &paramFov) == NVSDK_NGX_Result_Success &&
+            std::isfinite(paramFov) && paramFov > 0.15f && paramFov < 2.8f)
+        {
+            fovYRad = paramFov;
+        }
+        float paramNear = 0.0f;
+        float paramFar = 0.0f;
+        if (params->Get("DLSSG.CameraNear", &paramNear) == NVSDK_NGX_Result_Success &&
+            params->Get("DLSSG.CameraFar", &paramFar) == NVSDK_NGX_Result_Success && paramNear > 0.0f &&
+            paramFar > paramNear)
+        {
+            nearPlane = paramNear;
+            farPlane = paramFar;
+        }
+    }
+
+    if (fovYRad <= 0.15f && Config::Instance()->FsrVerticalFov.has_value())
+    {
+        const float deg = Config::Instance()->FsrVerticalFov.value();
+        if (std::isfinite(deg) && deg >= 20.0f && deg <= 140.0f)
+            fovYRad = reflex2::math::degToRad(deg);
+    }
+
+    const auto depthDesc = depth->GetDesc();
+    const uint32_t dFullW = static_cast<uint32_t>(depthDesc.Width);
+    const uint32_t dFullH = depthDesc.Height;
+    const uint32_t dSubW = (renderW > 0u && renderW <= dFullW) ? renderW : dFullW;
+    const uint32_t dSubH = (renderH > 0u && renderH <= dFullH) ? renderH : dFullH;
+
+    uint32_t mvSubW = 0u;
+    uint32_t mvSubH = 0u;
+    if (motionVectors)
+    {
+        const auto mvDesc = motionVectors->GetDesc();
+        const uint32_t mFullW = static_cast<uint32_t>(mvDesc.Width);
+        const uint32_t mFullH = mvDesc.Height;
+        mvSubW = lowResMv ? ((renderW > 0u && renderW <= mFullW) ? renderW : mFullW)
+                          : ((outputW > 0u && outputW <= mFullW) ? outputW : mFullW);
+        mvSubH = lowResMv ? ((renderH > 0u && renderH <= mFullH) ? renderH : mFullH)
+                          : ((outputH > 0u && outputH <= mFullH) ? outputH : mFullH);
+    }
+
+    reflex2::UpscalerFrameInputs in {};
+    in.depth = depth;
+    in.depthW = dSubW;
+    in.depthH = dSubH;
+    in.depthState = depthState;
+    in.mv = motionVectors;
+    in.mvW = mvSubW;
+    in.mvH = mvSubH;
+    in.mvState = mvState;
+    in.mvScaleX = mvScaleX;
+    in.mvScaleY = mvScaleY;
+    in.renderW = renderW;
+    in.renderH = renderH;
+    in.outputW = outputW;
+    in.outputH = outputH;
+    in.fovYRad = fovYRad;
+    in.nearPlane = nearPlane;
+    in.farPlane = farPlane;
+    in.depthInverted = depthInverted;
+    in.frameId = frameId;
+
+    if (!g_loggedFirstUpscaler)
+    {
+        g_loggedFirstUpscaler = true;
+        LOG_INFO("Reflex2: first DX12 upscaler capture (depth={}x{}, mv={}x{}, scale=({:.2f},{:.2f}), fov={:.1f} deg, "
+                 "depthInv={})",
+                 dSubW, dSubH, mvSubW, mvSubH, mvScaleX, mvScaleY, reflex2::math::radToDeg(fovYRad), depthInverted);
+    }
+
+    g_engine.onUpscalerInputs(in, cmdList);
 }
 
 void SetHostFrameGenActive(bool active) { g_engine.setHostFrameGenActive(active); }
@@ -577,13 +722,30 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     {
         if (!NVNGXProxy::IsDx12Inited())
         {
-            g_waitingForNgx.store(true, std::memory_order_release);
-            if (!g_loggedWaitingForNgx)
+            if (g_sawUpscalerInputs.load(std::memory_order_acquire))
             {
-                g_loggedWaitingForNgx = true;
-                LOG_INFO("Reflex2: waiting for OptiScaler NGX D3D12 session");
+                ID3D12Device* bootDev = nullptr;
+                if (SUCCEEDED(cq->GetDevice(IID_PPV_ARGS(&bootDev))) && bootDev)
+                {
+                    if (State::Instance().NVNGX_ApplicationDataPath.empty())
+                        State::Instance().NVNGX_ApplicationDataPath = Util::ExePath().parent_path().wstring();
+                    if (State::Instance().NVNGX_Version == 0)
+                        State::Instance().NVNGX_Version = static_cast<NVSDK_NGX_Version>(NVSDK_NGX_Version_API);
+                    LOG_INFO("Reflex2: bootstrapping OptiScaler NGX D3D12 session for non-DLSS upscaler game");
+                    NVNGXProxy::InitDx12(bootDev);
+                    bootDev->Release();
+                }
             }
-            return;
+            if (!NVNGXProxy::IsDx12Inited())
+            {
+                g_waitingForNgx.store(true, std::memory_order_release);
+                if (!g_loggedWaitingForNgx)
+                {
+                    g_loggedWaitingForNgx = true;
+                    LOG_INFO("Reflex2: waiting for OptiScaler NGX D3D12 session");
+                }
+                return;
+            }
         }
 
         g_waitingForNgx.store(false, std::memory_order_release);
@@ -638,21 +800,23 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             {
                 g_loggedFirstWarp = true;
                 const auto bbDesc = backbuffer->GetDesc();
-                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, hudless={}, autoHud={}, gunMask={}, "
-                         "depthSnap={})",
-                         st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format), st.hudlessActive,
+                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, cam={}, mv={}, hudless={}, autoHud={}, "
+                         "gunMask={}, depthSnap={})",
+                         st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format),
+                         st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.hudlessActive,
                          st.temporalHudActive, st.gunMaskActive, st.usingDepthSnapshot);
             }
             const ULONGLONG nowMs = GetTickCount64();
             if (nowMs - g_lastStatsLogTickMs >= 5000ull)
             {
                 g_lastStatsLogTickMs = nowMs;
-                LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), fg={}x, fgTiming=(base={:.1f}ms, "
-                         "span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), "
-                         "hudless={}, autoHud={}, gunMask={}, blur={}, delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
-                         "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
-                         "arrivedEvents={}, mouseEvents={}",
-                         st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips, st.detectedFgMultiplier,
+                LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), src={}, mv={}, fg={}x, "
+                         "fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
+                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, blur={}, delay={:.0f}ms, gun={:.2f}m, "
+                         "overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) "
+                         "deg, arrivedEvents={}, mouseEvents={}",
+                         st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips,
+                         st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.detectedFgMultiplier,
                          st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
                          st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
                          st.edgeBlurActive, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
@@ -751,8 +915,9 @@ void RenderMenu(Config* config, float menuResScale)
             else
             {
                 const char* hudMode = st.hudlessActive ? "HUD-less" : (st.temporalHudActive ? "auto HUD" : "base");
-                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s%s) | %llu warped / %llu skipped",
-                                         st.outputWidth, st.outputHeight, hudMode, st.gunMaskActive ? ", gun mask" : "",
+                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s) | %llu warped / %llu skipped",
+                                         st.outputWidth, st.outputHeight, st.usingUniversalCamera ? "MV" : "SL",
+                                         hudMode, st.gunMaskActive ? ", gun mask" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
@@ -899,6 +1064,39 @@ void RenderMenu(Config* config, float menuResScale)
 
         if (ImGui::TreeNode("Advanced / Debug"))
         {
+            static constexpr const char* kCameraSourceItems[] = { "Auto", "Streamline Only", "Universal (DX12 MV)" };
+            int camSource = config->Reflex2CameraSource.value_or_default();
+            if (camSource < 0 || camSource > 2)
+                camSource = 0;
+            ImGui::SetNextItemWidth(sliderWidth);
+            if (ImGui::Combo("Camera Source", &camSource, kCameraSourceItems, IM_ARRAYSIZE(kCameraSourceItems)))
+                config->Reflex2CameraSource = camSource;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Auto prefers Streamline constants when present and falls back to DX12 upscaler "
+                                  "depth and motion vectors for non-Streamline games.");
+
+            ImGui::SetNextItemWidth(sliderWidth);
+            if (float manualFov = config->Reflex2ManualFovDeg.value_or_default();
+                ImGui::SliderFloat("Vertical FOV (Auto=0)", &manualFov, 0.0f, 120.0f, "%.0f deg"))
+                config->Reflex2ManualFovDeg = manualFov;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Override vertical FOV in Universal mode (0 = auto from game/upscaler or 60 deg).");
+
+            if (!config->Reflex2AutoSensitivity.value_or_default())
+            {
+                ImGui::SetNextItemWidth(sliderWidth);
+                if (float sy = config->Reflex2ManualSensYaw.value_or_default();
+                    ImGui::SliderFloat("Manual Yaw Sens", &sy, 0.005f, 0.5f, "%.4f deg/cnt"))
+                    config->Reflex2ManualSensYaw = sy;
+                ImGui::SetNextItemWidth(sliderWidth);
+                if (float sp = config->Reflex2ManualSensPitch.value_or_default();
+                    ImGui::SliderFloat("Manual Pitch Sens", &sp, 0.005f, 0.5f, "%.4f deg/cnt"))
+                    config->Reflex2ManualSensPitch = sp;
+                bool invertY = config->Reflex2InvertY.value_or_default();
+                if (checkboxWrapped("Invert Y", &invertY, toggleWidth, disableControls))
+                    config->Reflex2InvertY = invertY;
+            }
+
             static constexpr const char* kTimingItems[] = { "Auto", "Original (Burst)", "Spaced (Live)" };
             int timingMode = config->Reflex2FgTimingMode.value_or_default();
             if (timingMode < 0 || timingMode > 2)
@@ -941,6 +1139,10 @@ void Shutdown()
     g_loggedFirstMouse = false;
     g_loggedFirstSimStart = false;
     g_loggedFirstPresentStart = false;
+    g_loggedFirstUpscaler = false;
+    g_loggedFirstReflexMarker = false;
+    g_sawUpscalerInputs.store(false, std::memory_order_release);
+    g_lastStreamlineMarkerTickMs.store(0, std::memory_order_release);
     g_mouseEvents.store(0, std::memory_order_relaxed);
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
     g_lastStatsLogTickMs = 0;

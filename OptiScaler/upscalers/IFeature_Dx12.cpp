@@ -8,6 +8,7 @@
 #include <dlssnr/DlssNr_Pipeline_Dx12.h>
 #include <dlssnr/DlssNr_OwnNr.h>
 #include <dlssnr/DlssNr_VideoMemory.h>
+#include <low_latency/Reflex2Bridge.h>
 
 void IFeature_Dx12::ResourceBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
                                     D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState) const
@@ -354,6 +355,14 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         NeuralRendering->DiagnosePipeline(1, InCommandList, InParameters, edited, GetFeatureFlags(), rayReconstruction,
                                           edited != originalColor);
     }
+    if (!interop && paramDepth != nullptr)
+    {
+        Reflex2Bridge::OnDx12UpscalerEvaluate(
+            Device, InCommandList, InParameters, paramDepth, paramMotion, static_cast<uint32_t>(holdStates.depth),
+            static_cast<uint32_t>(holdStates.motion), evaluateRenderW, evaluateRenderH, TargetWidth(), TargetHeight(),
+            DepthInverted(), LowResMV(), static_cast<uint32_t>(submissionEpoch));
+    }
+
     UpscalerTime->Start(InCommandList);
     const int denoiseGameRoute =
         denoiseHandoff.color || denoiseHandoff.replaceOutput

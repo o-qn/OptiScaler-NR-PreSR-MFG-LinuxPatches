@@ -1592,6 +1592,9 @@
     <ClCompile Include="..\external\optiscaler-reflex2\src\temporal_hud.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\external\optiscaler-reflex2\src\mv_camera.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\external\optiscaler-reflex2\src\latewarp_ngx_d3d12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -5,6 +5,7 @@
 #include <nvapi/fakenvapi.h>
 
 #include <proxies/Streamline_Proxy.h>
+#include <low_latency/Reflex2Bridge.h>
 
 #include <magic_enum.hpp>
 #include <nvapi/fakenvapi/nvapi_calls.h>
@@ -160,6 +161,10 @@ NvAPI_Status ReflexHooks::hkNvAPI_D3D_SetLatencyMarker(IUnknown* pDev,
     {
         _lastFrameId[pSetLatencyMarkerParams->markerType] = pSetLatencyMarkerParams->frameID;
         _lastDev[pSetLatencyMarkerParams->markerType] = pDev;
+        if (pSetLatencyMarkerParams->markerType == SIMULATION_START)
+            Reflex2Bridge::OnReflexMarker(0u, static_cast<uint32_t>(pSetLatencyMarkerParams->frameID));
+        else if (pSetLatencyMarkerParams->markerType == PRESENT_START)
+            Reflex2Bridge::OnReflexMarker(4u, static_cast<uint32_t>(pSetLatencyMarkerParams->frameID));
     }
 
     static bool skip[20] = {};
