@@ -644,9 +644,11 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
 
     uint32_t mvSubW = 0u;
     uint32_t mvSubH = 0u;
+    uint32_t mvFmt = 0u;
     if (motionVectors)
     {
         const auto mvDesc = motionVectors->GetDesc();
+        mvFmt = static_cast<uint32_t>(mvDesc.Format);
         const uint32_t mFullW = static_cast<uint32_t>(mvDesc.Width);
         const uint32_t mFullH = mvDesc.Height;
         mvSubW = lowResMv ? ((renderW > 0u && renderW <= mFullW) ? renderW : mFullW)
@@ -679,9 +681,11 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
     if (!g_loggedFirstUpscaler)
     {
         g_loggedFirstUpscaler = true;
-        LOG_INFO("Reflex2: first DX12 upscaler capture (depth={}x{}, mv={}x{}, scale=({:.2f},{:.2f}), fov={:.1f} deg, "
-                 "depthInv={})",
-                 dSubW, dSubH, mvSubW, mvSubH, mvScaleX, mvScaleY, reflex2::math::radToDeg(fovYRad), depthInverted);
+        LOG_INFO(
+            "Reflex2: first DX12 upscaler capture (depth={}x{} depthFmt={}, mv={}x{} mvFmt={}, scale=({:.2f},{:.2f}), "
+            "fov={:.1f} deg, depthInv={})",
+            dSubW, dSubH, static_cast<uint32_t>(depthDesc.Format), mvSubW, mvSubH, mvFmt, mvScaleX, mvScaleY,
+            reflex2::math::radToDeg(fovYRad), depthInverted);
     }
 
     g_engine.onUpscalerInputs(in, cmdList);
