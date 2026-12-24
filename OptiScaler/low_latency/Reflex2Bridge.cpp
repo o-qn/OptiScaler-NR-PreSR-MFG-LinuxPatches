@@ -10,6 +10,7 @@
 #include <menu/MenuLayout.h>
 #include <menu/input/input_system.h>
 #include <menu/menu_common.h>
+#include <menu/menu_overlay_base.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/NVNGX_Proxy.h>
 
@@ -203,7 +204,7 @@ void syncConfigToEngine()
 {
     const auto* cfg = Config::Instance();
     reflex2::WarpConfig wc {};
-    wc.enabled = cfg->Reflex2FrameWarp.value_or_default();
+    wc.enabled = cfg->Reflex2FrameWarp.value_or_default() && !MenuOverlayBase::IsVisible();
     wc.useHudless = cfg->Reflex2UseHudless.value_or_default();
     wc.autoStaticHud = cfg->Reflex2AutoStaticHud.value_or_default();
     wc.latencyReduction = cfg->Reflex2LatencyReduction.value_or_default();
@@ -551,6 +552,16 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
     {
         OptiInput::RestoreReflex2OriginalMouseRegistration();
+        if (g_engine.isInitialized())
+        {
+            syncConfigToEngine();
+            g_engine.onBeforePresent(cq, nullptr, frameId);
+        }
+        return;
+    }
+
+    if (MenuOverlayBase::IsVisible())
+    {
         if (g_engine.isInitialized())
         {
             syncConfigToEngine();
