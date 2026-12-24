@@ -98,11 +98,18 @@ struct Reflex2ArrivedPacket
     RAWINPUTHEADER header {};
     RAWMOUSE mouse {};
     uint64_t reflexSeq = 0;
+    bool leadDecided = false;
+    bool isSettle = false;
+    int32_t leadAppliedDx = 0;
+    int32_t leadAppliedDy = 0;
+    int64_t leadTotalX = 0;
+    int64_t leadTotalY = 0;
 };
 
 static_assert(offsetof(RAWINPUT, data.mouse) == sizeof(RAWINPUTHEADER));
 
 Reflex2ArrivedPacket g_reflex2Arrived[kReflex2ArrivedCap] {};
+std::mutex g_reflex2LeadMutex;
 std::atomic<uint64_t> g_reflex2ArrivedCount { 0 };
 std::atomic<HWND> g_reflex2MouseWnd { nullptr };
 std::atomic<HWND> g_reflex2GameMouseHwnd { nullptr };
@@ -111,6 +118,8 @@ std::atomic<DWORD> g_reflex2GameMouseFlags { 0 };
 std::atomic<bool> g_reflex2MouseTaken { false };
 std::atomic<bool> g_reflex2ThreadStarted { false };
 std::atomic<bool> g_reflex2UsesBufferedInput { false };
+std::atomic<bool> g_reflex2HasLead { false };
+constexpr UINT_PTR kReflex2SettleTimerId = 1;
 
 bool IsReflex2SyntheticHandle(HRAWINPUT handle)
 {
@@ -161,6 +170,48 @@ bool ReadReflex2SyntheticPacket(HRAWINPUT handle, UINT command, LPVOID data, PUI
 
 LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_TIMER && wParam == kReflex2SettleTimerId)
+    {
+        if (g_reflex2MouseTaken.load(std::memory_order_acquire) &&
+            (g_reflex2HasLead.load(std::memory_order_acquire) ||
+             Config::Instance()->Reflex2DrawAhead.value_or_default() > 0.0f))
+        {
+            int32_t settleDx = 0;
+            int32_t settleDy = 0;
+            int64_t leadTotalX = 0;
+            int64_t leadTotalY = 0;
+            if (Reflex2Bridge::PollDrawAheadSettle(settleDx, settleDy, leadTotalX, leadTotalY))
+            {
+                g_reflex2HasLead.store(leadTotalX != 0 || leadTotalY != 0, std::memory_order_release);
+                if (settleDx != 0 || settleDy != 0)
+                {
+                    HWND to = g_reflex2GameMouseHwnd.load(std::memory_order_acquire);
+                    if (to == nullptr || !IsWindow(to))
+                        to = g_reflex2FallbackHwnd.load(std::memory_order_acquire);
+                    if (to != nullptr && to != hwnd)
+                    {
+                        const uint64_t rSeq = Reflex2Bridge::CurrentRawMouseSeq();
+                        const uint64_t seq = g_reflex2ArrivedCount.load(std::memory_order_relaxed) + 1;
+                        Reflex2ArrivedPacket& slot = g_reflex2Arrived[seq % kReflex2ArrivedCap];
+                        slot = Reflex2ArrivedPacket {};
+                        slot.header.dwType = RIM_TYPEMOUSE;
+                        slot.header.dwSize = static_cast<DWORD>(sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE));
+                        slot.mouse.lLastX = settleDx;
+                        slot.mouse.lLastY = settleDy;
+                        slot.reflexSeq = rSeq;
+                        slot.leadDecided = true;
+                        slot.isSettle = true;
+                        slot.leadTotalX = leadTotalX;
+                        slot.leadTotalY = leadTotalY;
+                        g_reflex2ArrivedCount.store(seq, std::memory_order_release);
+                        PostMessageW(to, WM_INPUT, RIM_INPUT, static_cast<LPARAM>(kReflex2MadeUpTag | seq));
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
     if (msg == WM_INPUT)
     {
         struct RawBuf
@@ -211,6 +262,7 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             const uint64_t seq = g_reflex2ArrivedCount.load(std::memory_order_relaxed) + 1;
             Reflex2ArrivedPacket& slot = g_reflex2Arrived[seq % kReflex2ArrivedCap];
+            slot = Reflex2ArrivedPacket {};
             slot.header = raw.header;
             slot.header.dwSize = static_cast<DWORD>(sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE));
             slot.mouse = raw.mouse;
@@ -262,9 +314,11 @@ DWORD WINAPI Reflex2LiveMouseThreadProc(LPVOID param)
     if (hwnd == nullptr)
         return 1;
 
+    SetTimer(hwnd, kReflex2SettleTimerId, 4u, nullptr);
     MSG msg {};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
         DispatchMessageW(&msg);
+    KillTimer(hwnd, kReflex2SettleTimerId);
 
     return 0;
 }
@@ -356,6 +410,9 @@ void RestoreReflex2OriginalMouseRegistration()
 {
     if (!g_reflex2MouseTaken.exchange(false, std::memory_order_acq_rel))
         return;
+
+    g_reflex2HasLead.store(false, std::memory_order_release);
+    Reflex2Bridge::ResetDrawAheadLead();
 
     RAWINPUTDEVICE orig {};
     orig.usUsagePage = HID_USAGE_PAGE_GENERIC;
@@ -1210,6 +1267,8 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
         return result;
 
     bool shouldConsumeSynthetic = false;
+    int64_t consumeLeadTotalX = 0;
+    int64_t consumeLeadTotalY = 0;
     {
         std::unique_lock lock(_state.Mutex);
 
@@ -1227,6 +1286,37 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
 
             if (isSynthetic)
             {
+                if (decision.Action == RawSanitizeAction::Pass && input->header.dwType == RIM_TYPEMOUSE &&
+                    (input->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0)
+                {
+                    const uint64_t seq = reinterpret_cast<uintptr_t>(rawInput) & ~kReflex2MadeUpMask;
+                    const uint64_t newest = g_reflex2ArrivedCount.load(std::memory_order_acquire);
+                    if (seq != 0 && seq <= newest && newest - seq < kReflex2ArrivedCap - 2)
+                    {
+                        std::scoped_lock leadLock(g_reflex2LeadMutex);
+                        Reflex2ArrivedPacket& pkt = g_reflex2Arrived[seq % kReflex2ArrivedCap];
+                        if (!pkt.leadDecided && !pkt.isSettle)
+                        {
+                            pkt.leadDecided = true;
+                            if (Config::Instance()->Reflex2DrawAhead.value_or_default() > 0.0f ||
+                                g_reflex2HasLead.load(std::memory_order_acquire))
+                            {
+                                Reflex2Bridge::ComputeDrawAheadForGamePacket(pkt.mouse.lLastX, pkt.mouse.lLastY,
+                                                                             pkt.leadAppliedDx, pkt.leadAppliedDy,
+                                                                             pkt.leadTotalX, pkt.leadTotalY);
+                                g_reflex2HasLead.store(pkt.leadTotalX != 0 || pkt.leadTotalY != 0,
+                                                       std::memory_order_release);
+                            }
+                        }
+                        if (!pkt.isSettle && (pkt.leadAppliedDx != 0 || pkt.leadAppliedDy != 0))
+                        {
+                            input->data.mouse.lLastX += pkt.leadAppliedDx;
+                            input->data.mouse.lLastY += pkt.leadAppliedDy;
+                        }
+                        consumeLeadTotalX = pkt.leadTotalX;
+                        consumeLeadTotalY = pkt.leadTotalY;
+                    }
+                }
                 shouldConsumeSynthetic = (syntheticReflexSeq != 0);
             }
             else if (!g_reflex2MouseTaken.load(std::memory_order_acquire))
@@ -1260,7 +1350,7 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
     }
 
     if (shouldConsumeSynthetic)
-        Reflex2Bridge::OnRawMouseConsumed(syntheticReflexSeq);
+        Reflex2Bridge::OnRawMouseConsumed(syntheticReflexSeq, consumeLeadTotalX, consumeLeadTotalY);
 
     return result;
 }

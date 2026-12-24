@@ -1181,15 +1181,20 @@ bool Config::Reload(std::filesystem::path iniPath)
             Reflex2FrameWarp.set_from_config(readBool("Reflex2", "FrameWarp"));
             Reflex2UseHudless.set_from_config(readBool("Reflex2", "UseHudless"));
             Reflex2AutoStaticHud.set_from_config(readBool("Reflex2", "AutoStaticHud"));
+            Reflex2ThirdPersonCharMask.set_from_config(readBool("Reflex2", "ThirdPersonCharMask"));
+            Reflex2ThirdPersonPivotMeters.set_from_config(readFloat("Reflex2", "ThirdPersonPivotMeters"));
             Reflex2ForceHudlessIn1x.set_from_config(readBool("Reflex2", "ForceHudlessIn1x"));
             Reflex2LatencyReduction.set_from_config(readFloat("Reflex2", "LatencyReduction"));
             Reflex2InputDelayMs.set_from_config(readFloat("Reflex2", "InputDelayMs"));
             Reflex2MaxAngleDeg.set_from_config(readFloat("Reflex2", "MaxAngleDeg"));
+            Reflex2FovScaledMaxAngle.set_from_config(readBool("Reflex2", "FovScaledMaxAngle"));
             Reflex2GunMaskDistanceMeters.set_from_config(readFloat("Reflex2", "GunMaskDistanceMeters"));
             Reflex2EdgeBlur.set_from_config(readBool("Reflex2", "EdgeBlur"));
             Reflex2EdgeBlurStrength.set_from_config(readFloat("Reflex2", "EdgeBlurStrength"));
             Reflex2MirrorEdgePadPx.set_from_config(readInt("Reflex2", "MirrorEdgePadPx"));
             Reflex2OverscanZoomIn.set_from_config(readFloat("Reflex2", "OverscanZoomIn"));
+            Reflex2DrawAhead.set_from_config(readFloat("Reflex2", "DrawAhead"));
+            Reflex2DrawAheadVertical.set_from_config(readBool("Reflex2", "DrawAheadVertical"));
             Reflex2FgTimingMode.set_from_config(readInt("Reflex2", "FgTimingMode"));
             Reflex2ToggleKey.set_from_config(readInt("Reflex2", "ToggleKey"));
             Reflex2AutoSensitivity.set_from_config(readBool("Reflex2", "AutoSensitivity"));
@@ -2277,6 +2282,10 @@ bool Config::SaveIni(std::filesystem::path destination)
         ini.SetValue("Reflex2", "UseHudless", GetBoolValue(Instance()->Reflex2UseHudless.value_for_config()).c_str());
         ini.SetValue("Reflex2", "AutoStaticHud",
                      GetBoolValue(Instance()->Reflex2AutoStaticHud.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "ThirdPersonCharMask",
+                     GetBoolValue(Instance()->Reflex2ThirdPersonCharMask.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "ThirdPersonPivotMeters",
+                     GetFloatValue(Instance()->Reflex2ThirdPersonPivotMeters.value_for_config()).c_str());
         ini.SetValue("Reflex2", "ForceHudlessIn1x",
                      GetBoolValue(Instance()->Reflex2ForceHudlessIn1x.value_for_config()).c_str());
         ini.SetValue("Reflex2", "LatencyReduction",
@@ -2285,6 +2294,8 @@ bool Config::SaveIni(std::filesystem::path destination)
                      GetFloatValue(Instance()->Reflex2InputDelayMs.value_for_config()).c_str());
         ini.SetValue("Reflex2", "MaxAngleDeg",
                      GetFloatValue(Instance()->Reflex2MaxAngleDeg.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "FovScaledMaxAngle",
+                     GetBoolValue(Instance()->Reflex2FovScaledMaxAngle.value_for_config()).c_str());
         ini.SetValue("Reflex2", "GunMaskDistanceMeters",
                      GetFloatValue(Instance()->Reflex2GunMaskDistanceMeters.value_for_config()).c_str());
         ini.SetValue("Reflex2", "EdgeBlur", GetBoolValue(Instance()->Reflex2EdgeBlur.value_for_config()).c_str());
@@ -2294,6 +2305,9 @@ bool Config::SaveIni(std::filesystem::path destination)
                      GetIntValue(Instance()->Reflex2MirrorEdgePadPx.value_for_config()).c_str());
         ini.SetValue("Reflex2", "OverscanZoomIn",
                      GetFloatValue(Instance()->Reflex2OverscanZoomIn.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "DrawAhead", GetFloatValue(Instance()->Reflex2DrawAhead.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "DrawAheadVertical",
+                     GetBoolValue(Instance()->Reflex2DrawAheadVertical.value_for_config()).c_str());
         ini.SetValue("Reflex2", "FgTimingMode",
                      GetIntValue(Instance()->Reflex2FgTimingMode.value_for_config()).c_str());
         {

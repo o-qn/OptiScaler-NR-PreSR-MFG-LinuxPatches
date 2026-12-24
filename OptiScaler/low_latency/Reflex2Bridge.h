@@ -36,8 +36,12 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
                             bool lowResMv, uint32_t frameId);
 void OnRawMouseDelta(int32_t dx, int32_t dy);
 uint64_t OnRawMouseArrived(int32_t dx, int32_t dy);
-void OnRawMouseConsumed(uint64_t seq);
+void OnRawMouseConsumed(uint64_t seq, int64_t leadTotalX = 0, int64_t leadTotalY = 0);
 uint64_t CurrentRawMouseSeq();
+void ComputeDrawAheadForGamePacket(int32_t rawDx, int32_t rawDy, int32_t& outAddDx, int32_t& outAddDy,
+                                   int64_t& outLeadTotalX, int64_t& outLeadTotalY);
+bool PollDrawAheadSettle(int32_t& outSettleDx, int32_t& outSettleDy, int64_t& outLeadTotalX, int64_t& outLeadTotalY);
+void ResetDrawAheadLead();
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId);
 void SetHostFrameGenActive(bool active);
 void RetryInit();

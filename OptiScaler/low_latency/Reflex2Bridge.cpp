@@ -211,14 +211,19 @@ void syncConfigToEngine()
     wc.enabled = cfg->Reflex2FrameWarp.value_or_default() && !MenuOverlayBase::IsVisible();
     wc.useHudless = cfg->Reflex2UseHudless.value_or_default();
     wc.autoStaticHud = cfg->Reflex2AutoStaticHud.value_or_default();
+    wc.thirdPersonCharMask = cfg->Reflex2ThirdPersonCharMask.value_or_default();
+    wc.thirdPersonPivotMeters = cfg->Reflex2ThirdPersonPivotMeters.value_or_default();
     wc.latencyReduction = cfg->Reflex2LatencyReduction.value_or_default();
     wc.inputDelayMs = cfg->Reflex2InputDelayMs.value_or_default();
     wc.maxAngleDeg = cfg->Reflex2MaxAngleDeg.value_or_default();
+    wc.fovScaledMaxAngle = cfg->Reflex2FovScaledMaxAngle.value_or_default();
     wc.gunMaskDistanceMeters = cfg->Reflex2GunMaskDistanceMeters.value_or_default();
     wc.edgeBlur = cfg->Reflex2EdgeBlur.value_or_default();
     wc.edgeBlurStrength = cfg->Reflex2EdgeBlurStrength.value_or_default();
     wc.mirrorEdgePadPx = static_cast<uint32_t>(std::clamp(cfg->Reflex2MirrorEdgePadPx.value_or_default(), 0, 128));
     wc.overscanZoomIn = cfg->Reflex2OverscanZoomIn.value_or_default();
+    wc.drawAhead = std::clamp(cfg->Reflex2DrawAhead.value_or_default(), 0.0f, 1.5f);
+    wc.drawAheadVertical = cfg->Reflex2DrawAheadVertical.value_or_default();
     wc.debugZoomOut = g_debugZoomOut;
     const int timingVal = cfg->Reflex2FgTimingMode.value_or_default();
     wc.fgTimingMode = (timingVal == 1)   ? reflex2::FgTimingMode::Original
@@ -431,11 +436,24 @@ uint64_t OnRawMouseArrived(int32_t dx, int32_t dy)
     return g_engine.onRawMouseArrived(dx, dy);
 }
 
-void OnRawMouseConsumed(uint64_t seq)
+void OnRawMouseConsumed(uint64_t seq, int64_t leadTotalX, int64_t leadTotalY)
 {
     if (seq != 0)
-        g_engine.onRawMouseConsumed(seq);
+        g_engine.onRawMouseConsumed(seq, leadTotalX, leadTotalY);
 }
+
+void ComputeDrawAheadForGamePacket(int32_t rawDx, int32_t rawDy, int32_t& outAddDx, int32_t& outAddDy,
+                                   int64_t& outLeadTotalX, int64_t& outLeadTotalY)
+{
+    g_engine.computeDrawAheadPacketDelta(rawDx, rawDy, outAddDx, outAddDy, outLeadTotalX, outLeadTotalY);
+}
+
+bool PollDrawAheadSettle(int32_t& outSettleDx, int32_t& outSettleDy, int64_t& outLeadTotalX, int64_t& outLeadTotalY)
+{
+    return g_engine.pollDrawAheadSettle(outSettleDx, outSettleDy, outLeadTotalX, outLeadTotalY);
+}
+
+void ResetDrawAheadLead() { g_engine.resetDrawAheadLead(); }
 
 uint64_t CurrentRawMouseSeq() { return g_engine.currentRawMouseSeq(); }
 
@@ -817,14 +835,16 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
                 g_lastStatsLogTickMs = nowMs;
                 LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), src={}, mv={}, fg={}x, "
                          "fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
-                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, blur={}, pad={}, delay={:.0f}ms, "
-                         "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
-                         "lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, mouseEvents={}",
+                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, charMask={}, pivot={:.2f}m, "
+                         "blur={}, pad={}, lead=({},{}), delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
+                         "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
+                         "arrivedEvents={}, mouseEvents={}",
                          st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips,
                          st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.detectedFgMultiplier,
                          st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
                          st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
-                         st.edgeBlurActive, st.mirrorEdgePadActive,
+                         st.charMaskActive, st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive,
+                         st.drawAheadLeadX, st.drawAheadLeadY,
                          Config::Instance()->Reflex2InputDelayMs.value_or_default(),
                          Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
                          Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
@@ -912,20 +932,22 @@ void RenderMenu(Config* config, float menuResScale)
         {
             if (st.detectedFgMultiplier > 1)
             {
-                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (FG %ux%s%s%s) | %llu warped / %llu skipped",
+                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (FG %ux%s%s%s%s%s) | %llu warped / %llu skipped",
                                          st.outputWidth, st.outputHeight, st.detectedFgMultiplier,
                                          st.hudlessActive ? ", HUD-less" : "", st.gunMaskActive ? ", gun mask" : "",
-                                         st.mirrorEdgePadActive ? ", pad" : "",
+                                         st.charMaskActive ? ", char mask" : "", st.mirrorEdgePadActive ? ", pad" : "",
+                                         st.drawAheadActive ? ", lead" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
             else
             {
                 const char* hudMode = st.hudlessActive ? "HUD-less" : (st.temporalHudActive ? "auto HUD" : "base");
-                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s%s) | %llu warped / %llu skipped",
+                Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s%s%s%s) | %llu warped / %llu skipped",
                                          st.outputWidth, st.outputHeight, st.usingUniversalCamera ? "MV" : "SL",
                                          hudMode, st.gunMaskActive ? ", gun mask" : "",
-                                         st.mirrorEdgePadActive ? ", pad" : "",
+                                         st.charMaskActive ? ", char mask" : "", st.mirrorEdgePadActive ? ", pad" : "",
+                                         st.drawAheadActive ? ", lead" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
@@ -1014,6 +1036,16 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::SetTooltip("Temporally detect and lock screen-static HUD pixels via NoWarpMask in steady 1x "
                               "mode when Streamline HUD-less buffers are unavailable (such as External FG mode).");
 
+        bool charMask = config->Reflex2ThirdPersonCharMask.value_or_default();
+        ImGui::SameLine(toggleRight);
+        if (checkboxWrapped("3rd-Person Char Mask", &charMask, toggleWidth, disableControls))
+            config->Reflex2ThirdPersonCharMask = charMask;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Protects the foreground 3rd-person character around the camera pivot using depth "
+                              "silhouette probing and motion-vector residuals via NoWarpMask.");
+        if (charMask && st.detectedPivotMeters > 0.1f)
+            Reflex2StatusTextDisabledWrapped(menuScale, "Detected orbit pivot: %.2f m", st.detectedPivotMeters);
+
         if (state.externalFrameGeneration && runtimeAvailable)
         {
             Reflex2StatusTextDisabledWrapped(menuScale,
@@ -1084,8 +1116,38 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::SetTooltip("Caps the per-frame warp angle. 1.5-1.9 deg stays inside Latewarp's cleanest kernel "
                               "(recommended for 3rd-person games). 10-20 deg suits fast 1st-person flicks.");
 
+        ImGui::SetNextItemWidth(sliderWidth);
+        if (float drawAhead = config->Reflex2DrawAhead.value_or_default();
+            ImGui::SliderFloat("Draw Ahead", &drawAhead, 0.0f, 1.5f, "%.2f"))
+            config->Reflex2DrawAhead = drawAhead;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Experimental (offline single-player only). Predicts hand velocity and braking in "
+                              "Raw Input so the game renders closer to your aim and Latewarp only performs small "
+                              "corrective warps (0.00 = off).");
+
         if (ImGui::TreeNode("Advanced / Debug"))
         {
+            bool fovScaled = config->Reflex2FovScaledMaxAngle.value_or_default();
+            if (checkboxWrapped("FOV-Scaled Max Angle", &fovScaled, toggleWidth, disableControls))
+                config->Reflex2FovScaledMaxAngle = fovScaled;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Scales Max Warp Angle by horizontal FOV relative to 90 deg so narrow-FOV "
+                                  "games do not over-shift the screen.");
+
+            bool daVert = config->Reflex2DrawAheadVertical.value_or_default();
+            ImGui::SameLine(toggleRight);
+            if (checkboxWrapped("Draw Ahead Vertical", &daVert, toggleWidth, disableControls))
+                config->Reflex2DrawAheadVertical = daVert;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Enable vertical pitch prediction for Draw Ahead (off by default to avoid bounce "
+                                  "at pitch clamps).");
+
+            ImGui::SetNextItemWidth(sliderWidth);
+            if (float pivot = config->Reflex2ThirdPersonPivotMeters.value_or_default();
+                ImGui::SliderFloat("3rd-Person Pivot (Auto=0)", &pivot, 0.0f, 10.0f, "%.2f m"))
+                config->Reflex2ThirdPersonPivotMeters = pivot;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Override orbit pivot distance in meters for 3rd-Person Char Mask (0 = auto).");
             static constexpr const char* kCameraSourceItems[] = { "Auto", "Streamline Only", "Universal (DX12 MV)" };
             int camSource = config->Reflex2CameraSource.value_or_default();
             if (camSource < 0 || camSource > 2)
