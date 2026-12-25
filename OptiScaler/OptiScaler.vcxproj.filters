@@ -1601,6 +1601,12 @@
     <ClCompile Include="..\external\optiscaler-reflex2\src\framewarp_engine.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\external\optiscaler-reflex2\src\framewarp_d3d12_resources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\external\optiscaler-reflex2\src\framewarp_aux_passes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="hooks\Xell_Hooks.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -171,6 +171,24 @@ void ngxSetResourceCb(void*, reflex2::LatewarpParams* params, const char* key, I
         reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, resource);
 }
 
+void reflex2LogCb(void*, reflex2::LogLevel level, const char* message)
+{
+    if (!message || !*message)
+        return;
+    switch (level)
+    {
+    case reflex2::LogLevel::Error:
+        LOG_ERROR("Reflex2: {}", message);
+        break;
+    case reflex2::LogLevel::Warn:
+        LOG_WARN("Reflex2: {}", message);
+        break;
+    default:
+        LOG_INFO("Reflex2: {}", message);
+        break;
+    }
+}
+
 bool probeLatewarpDll(std::wstring& outDir)
 {
     std::error_code ec;
@@ -791,6 +809,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
 
                 const std::wstring dir = findLatewarpDir();
                 const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
+                g_engine.setLogCallback(reflex2LogCb);
                 const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
                 const auto st = g_engine.status();
                 if (ok)
