@@ -12,6 +12,7 @@
 
 #include <with_dx12/with_dx12.h>
 #include "FG/Upscaler_Inputs_Dx11wDx12.h"
+#include <low_latency/Reflex2Bridge.h>
 
 #include <ankerl/unordered_dense.h>
 #include <imgui/ImGuiNotify.hpp>
@@ -781,6 +782,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
     }
 
     auto upscaleResult = deviceContext->Evaluate(InDevCtx, InParameters);
+
+    if (upscaleResult)
+    {
+        Reflex2Bridge::OnDx11UpscalerEvaluate(D3D11Device, InDevCtx, InParameters, deviceContext,
+                                              static_cast<uint32_t>(evalCounter));
+    }
 
     if (State::Instance().activeFgInput == FGInput::Upscaler)
     {

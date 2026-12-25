@@ -454,6 +454,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     if (willPresent && cq != nullptr)
         Reflex2Bridge::OnBeforePresent(pSwapChain, cq, static_cast<uint32_t>(_frameCounter));
+    else if (willPresent && isD3D11 && device != nullptr)
+        Reflex2Bridge::OnBeforePresentDx11(pSwapChain, device, static_cast<uint32_t>(_frameCounter));
 
     // DXVK check, it's here because of upscaler time calculations
     if (IdentifyGpu::getPrimaryGpu().usesDxvk)

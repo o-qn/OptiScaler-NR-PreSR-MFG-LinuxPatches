@@ -4,6 +4,8 @@
 
 #include <cstdint>
 
+struct ID3D11Device;
+struct ID3D11DeviceContext;
 struct ID3D12CommandQueue;
 struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
@@ -11,6 +13,7 @@ struct ID3D12Resource;
 struct IDXGISwapChain;
 struct NVSDK_NGX_Parameter;
 class Config;
+class IFeature_Dx11;
 
 namespace sl
 {
@@ -34,6 +37,8 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
                             ID3D12Resource* depth, ID3D12Resource* motionVectors, uint32_t depthState, uint32_t mvState,
                             uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH, bool depthInverted,
                             bool lowResMv, uint32_t frameId);
+void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11Ctx, NVSDK_NGX_Parameter* params,
+                            IFeature_Dx11* feature, uint32_t frameId);
 void OnRawMouseDelta(int32_t dx, int32_t dy);
 uint64_t OnRawMouseArrived(int32_t dx, int32_t dy);
 void OnRawMouseConsumed(uint64_t seq, int64_t leadTotalX = 0, int64_t leadTotalY = 0);
@@ -43,6 +48,7 @@ void ComputeDrawAheadForGamePacket(int32_t rawDx, int32_t rawDy, int32_t& outAdd
 bool PollDrawAheadSettle(int32_t& outSettleDx, int32_t& outSettleDy, int64_t& outLeadTotalX, int64_t& outLeadTotalY);
 void ResetDrawAheadLead();
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId);
+void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, uint32_t frameId);
 void SetHostFrameGenActive(bool active);
 void RetryInit();
 void RenderMenu(Config* config, float menuResScale);

@@ -116,6 +116,7 @@ std::atomic<HWND> g_reflex2GameMouseHwnd { nullptr };
 std::atomic<HWND> g_reflex2FallbackHwnd { nullptr };
 std::atomic<DWORD> g_reflex2GameMouseFlags { 0 };
 std::atomic<bool> g_reflex2MouseTaken { false };
+std::atomic<bool> g_reflex2ObserveOnly { false };
 std::atomic<bool> g_reflex2ThreadStarted { false };
 std::atomic<bool> g_reflex2UsesBufferedInput { false };
 std::atomic<bool> g_reflex2HasLead { false };
@@ -240,6 +241,17 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 DWORD fgPid = 0;
                 GetWindowThreadProcessId(fg, &fgPid);
                 front = (fgPid == currentPid);
+            }
+
+            if (g_reflex2ObserveOnly.load(std::memory_order_acquire) &&
+                !g_reflex2MouseTaken.load(std::memory_order_acquire))
+            {
+                if (front && (raw.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+                    (raw.mouse.lLastX != 0 || raw.mouse.lLastY != 0))
+                {
+                    Reflex2Bridge::OnRawMouseDelta(raw.mouse.lLastX, raw.mouse.lLastY);
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
             }
 
             HWND to = g_reflex2GameMouseHwnd.load(std::memory_order_acquire);
@@ -408,26 +420,102 @@ void UpdateReflex2FallbackHwnd(HWND hwnd) { g_reflex2FallbackHwnd.store(hwnd, st
 
 void RestoreReflex2OriginalMouseRegistration()
 {
-    if (!g_reflex2MouseTaken.exchange(false, std::memory_order_acq_rel))
+    if (g_reflex2MouseTaken.exchange(false, std::memory_order_acq_rel))
+    {
+        g_reflex2HasLead.store(false, std::memory_order_release);
+        Reflex2Bridge::ResetDrawAheadLead();
+
+        RAWINPUTDEVICE orig {};
+        orig.usUsagePage = HID_USAGE_PAGE_GENERIC;
+        orig.usUsage = HID_USAGE_GENERIC_MOUSE;
+        orig.dwFlags = g_reflex2GameMouseFlags.load(std::memory_order_relaxed);
+        orig.hwndTarget = g_reflex2GameMouseHwnd.load(std::memory_order_relaxed);
+
+        ScopedHookBypass bypass;
+        const BOOL ok = o_RegisterRawInputDevices != nullptr ? o_RegisterRawInputDevices(&orig, 1, sizeof(orig))
+                                                             : RegisterRawInputDevices(&orig, 1, sizeof(orig));
+        if (!ok)
+            LOG_WARN("Reflex2: failed to restore original raw mouse registration error:{}", GetLastError());
+        else
+            LOG_INFO("Reflex2: restored original raw mouse registration (flags=0x{:X}, target={:p})",
+                     static_cast<uint32_t>(orig.dwFlags), static_cast<void*>(orig.hwndTarget));
+    }
+
+    if (g_reflex2ObserveOnly.exchange(false, std::memory_order_acq_rel))
+    {
+        RAWINPUTDEVICE rem {};
+        rem.usUsagePage = HID_USAGE_PAGE_GENERIC;
+        rem.usUsage = HID_USAGE_GENERIC_MOUSE;
+        rem.dwFlags = RIDEV_REMOVE;
+        rem.hwndTarget = nullptr;
+
+        ScopedHookBypass bypass;
+        const BOOL ok = o_RegisterRawInputDevices != nullptr ? o_RegisterRawInputDevices(&rem, 1, sizeof(rem))
+                                                             : RegisterRawInputDevices(&rem, 1, sizeof(rem));
+        if (!ok)
+            LOG_WARN("Reflex2: failed to remove observe-only raw mouse fallback error:{}", GetLastError());
+        else
+            LOG_INFO("Reflex2: removed observe-only raw mouse fallback");
+    }
+}
+
+void EnsureReflex2ObserveMouseFallback()
+{
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default() || !Reflex2Bridge::IsD3D12Ready() ||
+        g_reflex2MouseTaken.load(std::memory_order_acquire) || g_reflex2ObserveOnly.load(std::memory_order_acquire) ||
+        g_reflex2UsesBufferedInput.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
+    StartReflex2MouseThread();
+    HWND mouseWnd = g_reflex2MouseWnd.load(std::memory_order_acquire);
+    if (mouseWnd == nullptr)
         return;
 
-    g_reflex2HasLead.store(false, std::memory_order_release);
-    Reflex2Bridge::ResetDrawAheadLead();
+    UINT count = 0;
+    const UINT queryRes = GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE));
+    if (queryRes == static_cast<UINT>(-1) && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return;
 
-    RAWINPUTDEVICE orig {};
-    orig.usUsagePage = HID_USAGE_PAGE_GENERIC;
-    orig.usUsage = HID_USAGE_GENERIC_MOUSE;
-    orig.dwFlags = g_reflex2GameMouseFlags.load(std::memory_order_relaxed);
-    orig.hwndTarget = g_reflex2GameMouseHwnd.load(std::memory_order_relaxed);
+    if (count > 0 && count <= 64)
+    {
+        std::array<RAWINPUTDEVICE, 64> devices {};
+        if (GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE)) != static_cast<UINT>(-1))
+        {
+            for (UINT i = 0; i < count; ++i)
+            {
+                if (devices[i].usUsagePage == HID_USAGE_PAGE_GENERIC && devices[i].usUsage == HID_USAGE_GENERIC_MOUSE &&
+                    (devices[i].dwFlags & (RIDEV_REMOVE | RIDEV_EXCLUDE)) == 0)
+                {
+                    return;
+                }
+            }
+        }
+    }
 
-    ScopedHookBypass bypass;
-    const BOOL ok = o_RegisterRawInputDevices != nullptr ? o_RegisterRawInputDevices(&orig, 1, sizeof(orig))
-                                                         : RegisterRawInputDevices(&orig, 1, sizeof(orig));
-    if (!ok)
-        LOG_WARN("Reflex2: failed to restore original raw mouse registration error:{}", GetLastError());
+    RAWINPUTDEVICE dev {};
+    dev.usUsagePage = HID_USAGE_PAGE_GENERIC;
+    dev.usUsage = HID_USAGE_GENERIC_MOUSE;
+    dev.dwFlags = RIDEV_INPUTSINK;
+    dev.hwndTarget = mouseWnd;
+
+    BOOL ok = FALSE;
+    {
+        ScopedHookBypass bypass;
+        ok = o_RegisterRawInputDevices != nullptr ? o_RegisterRawInputDevices(&dev, 1, sizeof(dev))
+                                                  : RegisterRawInputDevices(&dev, 1, sizeof(dev));
+    }
+
+    if (ok)
+    {
+        g_reflex2ObserveOnly.store(true, std::memory_order_release);
+        LOG_INFO("Reflex2: observe-only raw mouse fallback active (no game WM_INPUT mouse registration)");
+    }
     else
-        LOG_INFO("Reflex2: restored original raw mouse registration (flags=0x{:X}, target={:p})",
-                 static_cast<uint32_t>(orig.dwFlags), static_cast<void*>(orig.hwndTarget));
+    {
+        LOG_WARN("Reflex2: observe-only raw mouse fallback registration failed error:{}", GetLastError());
+    }
 }
 
 void EnsureReflex2LiveMouseTakeover()
@@ -1493,6 +1581,7 @@ BOOL WINAPI hkRegisterRawInputDevices(PCRAWINPUTDEVICE devices, UINT deviceCount
 
     if (taking)
     {
+        g_reflex2ObserveOnly.store(false, std::memory_order_release);
         g_reflex2MouseTaken.store(true, std::memory_order_release);
         LOG_INFO("Reflex2: live raw mouse input takeover active (flags=0x{:X}, target={:p})",
                  static_cast<uint32_t>(origMouseFlags), static_cast<void*>(origMouseTarget));
@@ -1500,6 +1589,18 @@ BOOL WINAPI hkRegisterRawInputDevices(PCRAWINPUTDEVICE devices, UINT deviceCount
     else if (leaving)
     {
         g_reflex2MouseTaken.store(false, std::memory_order_release);
+    }
+    else if (devices != nullptr && size == sizeof(RAWINPUTDEVICE) && deviceCount <= 64)
+    {
+        for (UINT i = 0; i < deviceCount; ++i)
+        {
+            if (devices[i].usUsagePage == HID_USAGE_PAGE_GENERIC && devices[i].usUsage == HID_USAGE_GENERIC_MOUSE &&
+                (devices[i].dwFlags & RIDEV_REMOVE) == 0)
+            {
+                g_reflex2ObserveOnly.store(false, std::memory_order_release);
+                break;
+            }
+        }
     }
 
     if (devices == nullptr)

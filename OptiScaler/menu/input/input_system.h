@@ -231,6 +231,7 @@ bool IsExternalVirtualMouseAuthoritative();
 InputAcquisitionMode GetInputAcquisitionMode();
 
 void EnsureReflex2LiveMouseTakeover();
+void EnsureReflex2ObserveMouseFallback();
 void RestoreReflex2OriginalMouseRegistration();
 
 } // namespace OptiInput
