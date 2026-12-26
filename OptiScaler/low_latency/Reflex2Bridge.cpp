@@ -1,6 +1,7 @@
 ﻿#include <pch.h>
 
 #include "Reflex2Bridge.h"
+#include "Reflex2Dx11Bridge.h"
 
 #include <Config.h>
 #include <Logger.h>
@@ -13,7 +14,10 @@
 #include <menu/menu_overlay_base.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/NVNGX_Proxy.h>
+#include <upscalers/IFeature_Dx11.h>
+#include <with_dx12/with_dx12.h>
 
+#include <d3d11.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_params.h>
 #include <reflex2/framewarp_engine.h>
@@ -22,6 +26,7 @@
 
 #include <dxgi1_4.h>
 #include <imgui/imgui.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <cmath>
@@ -52,6 +57,8 @@ bool g_loggedFirstPresentStart = false;
 bool g_loggedFirstUpscaler = false;
 bool g_loggedFirstReflexMarker = false;
 std::atomic<bool> g_sawUpscalerInputs { false };
+std::atomic<bool> g_usingDx11Bridge { false };
+std::atomic<bool> g_engineInitialized { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
 std::atomic<uint64_t> g_mouseEvents { 0 };
 std::atomic<uint64_t> g_arrivedMouseEvents { 0 };
@@ -422,6 +429,15 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     g_engine.onStreamlineConstants(cam);
 }
 
+void OnGameMouseRead()
+{
+    if (!g_engineInitialized.load(std::memory_order_acquire) ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    g_engine.onGameMouseRead();
+}
+
 void OnRawMouseDelta(int32_t dx, int32_t dy)
 {
     if ((dx == 0 && dy == 0) || !IsRuntimeAvailable() ||
@@ -620,24 +636,14 @@ void OnReflexMarker(uint32_t marker, uint32_t frameId)
     }
 }
 
-void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* params,
-                            ID3D12Resource* depth, ID3D12Resource* motionVectors, uint32_t depthState, uint32_t mvState,
-                            uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH, bool depthInverted,
-                            bool lowResMv, uint32_t frameId)
+void extractUpscalerParamMetadata(NVSDK_NGX_Parameter* params, float& mvScaleX, float& mvScaleY, float& fovYRad,
+                                  float& nearPlane, float& farPlane)
 {
-    (void) device;
-    if (!cmdList || !depth || !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
-        return;
-
-    g_sawUpscalerInputs.store(true, std::memory_order_release);
-    if (!g_engine.isInitialized())
-        return;
-
-    float mvScaleX = 1.0f;
-    float mvScaleY = 1.0f;
-    float fovYRad = 0.0f;
-    float nearPlane = Config::Instance()->FsrCameraNear.value_or_default();
-    float farPlane = Config::Instance()->FsrCameraFar.value_or_default();
+    mvScaleX = 1.0f;
+    mvScaleY = 1.0f;
+    fovYRad = 0.0f;
+    nearPlane = Config::Instance()->FsrCameraNear.value_or_default();
+    farPlane = Config::Instance()->FsrCameraFar.value_or_default();
     if (params)
     {
         float sx = 1.0f;
@@ -672,6 +678,92 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
         if (std::isfinite(deg) && deg >= 20.0f && deg <= 140.0f)
             fovYRad = reflex2::math::degToRad(deg);
     }
+}
+
+bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
+{
+    if (!device || !loadNgxEntryPoints())
+        return false;
+
+    reflex2::NgxD3D12Callbacks cbs {};
+    cbs.init = ngxInitCb;
+    cbs.allocateParams = ngxAllocateParamsCb;
+    cbs.destroyParams = ngxDestroyParamsCb;
+    cbs.createFeature = ngxCreateFeatureCb;
+    cbs.evaluateFeature = ngxEvaluateFeatureCb;
+    cbs.releaseFeature = ngxReleaseFeatureCb;
+    cbs.setUInt = ngxSetUIntCb;
+    cbs.setVoidPtr = ngxSetVoidPtrCb;
+    cbs.setResource = ngxSetResourceCb;
+
+    const std::wstring dir = findLatewarpDir();
+    const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
+    g_engine.setLogCallback(reflex2LogCb);
+    const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
+    g_engineInitialized.store(ok, std::memory_order_release);
+    const auto st = g_engine.status();
+    if (ok)
+        LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
+    else
+        LOG_ERROR("Reflex2: FrameWarpEngine init failed: {} (dir: {})", st.statusText, wstring_to_string(dir));
+    return ok;
+}
+
+void logWarpStatsIfNeeded(uint32_t bbFormat)
+{
+    const auto st = g_engine.status();
+    const bool dx11Bridge = g_usingDx11Bridge.load(std::memory_order_relaxed);
+    const char* srcLabel = dx11Bridge ? "DX11->DX12 MV" : (st.usingUniversalCamera ? "MV" : "SL");
+    if (!g_loggedFirstWarp)
+    {
+        g_loggedFirstWarp = true;
+        LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, cam={}, mv={}, hudless={}, autoHud={}, "
+                 "gunMask={}, depthSnap={})",
+                 st.outputWidth, st.outputHeight, bbFormat, srcLabel, st.hasMotionVectors, st.hudlessActive,
+                 st.temporalHudActive, st.gunMaskActive, st.usingDepthSnapshot);
+    }
+    const ULONGLONG nowMs = GetTickCount64();
+    if (nowMs - g_lastStatsLogTickMs >= 5000ull)
+    {
+        g_lastStatsLogTickMs = nowMs;
+        LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), src={}, mv={}, fg={}x, "
+                 "fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
+                 "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, charMask={}, pivot={:.2f}m, "
+                 "blur={}, pad={}, lead=({},{}), delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
+                 "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
+                 "arrivedEvents={}, mouseEvents={}",
+                 st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips, srcLabel, st.hasMotionVectors,
+                 st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs,
+                 st.turnLatencyMs, st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
+                 st.charMaskActive, st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive,
+                 st.drawAheadLeadX, st.drawAheadLeadY, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+                 Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
+                 Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
+                 st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
+                 st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
+                 g_arrivedMouseEvents.load(std::memory_order_relaxed), g_mouseEvents.load(std::memory_order_relaxed));
+    }
+}
+
+void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* params,
+                            ID3D12Resource* depth, ID3D12Resource* motionVectors, uint32_t depthState, uint32_t mvState,
+                            uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH, bool depthInverted,
+                            bool lowResMv, uint32_t frameId)
+{
+    (void) device;
+    if (!cmdList || !depth || !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    g_sawUpscalerInputs.store(true, std::memory_order_release);
+    if (!g_engine.isInitialized())
+        return;
+
+    float mvScaleX = 1.0f;
+    float mvScaleY = 1.0f;
+    float fovYRad = 0.0f;
+    float nearPlane = 0.0f;
+    float farPlane = 0.0f;
+    extractUpscalerParamMetadata(params, mvScaleX, mvScaleY, fovYRad, nearPlane, farPlane);
 
     const auto depthDesc = depth->GetDesc();
     const uint32_t dFullW = static_cast<uint32_t>(depthDesc.Width);
@@ -726,6 +818,98 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
     }
 
     g_engine.onUpscalerInputs(in, cmdList);
+}
+
+void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11Ctx, NVSDK_NGX_Parameter* params,
+                            IFeature_Dx11* feature, uint32_t frameId)
+{
+    if (!dx11Device || !dx11Ctx || !params || !feature || !IsRuntimeAvailable() ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    ID3D11Resource* depthRes = nullptr;
+    params->Get(NVSDK_NGX_Parameter_Depth, &depthRes);
+    if (!depthRes)
+        return;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> depthTex;
+    if (FAILED(depthRes->QueryInterface(IID_PPV_ARGS(&depthTex))) || !depthTex)
+        return;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> mvTex;
+    ID3D11Resource* mvRes = nullptr;
+    if (params->Get(NVSDK_NGX_Parameter_MotionVectors, &mvRes) == NVSDK_NGX_Result_Success && mvRes)
+        mvRes->QueryInterface(IID_PPV_ARGS(&mvTex));
+
+    g_sawUpscalerInputs.store(true, std::memory_order_release);
+    g_usingDx11Bridge.store(true, std::memory_order_release);
+
+    if (!g_engine.isInitialized())
+        return;
+
+    float mvScaleX = 1.0f;
+    float mvScaleY = 1.0f;
+    float fovYRad = 0.0f;
+    float nearPlane = 0.0f;
+    float farPlane = 0.0f;
+    extractUpscalerParamMetadata(params, mvScaleX, mvScaleY, fovYRad, nearPlane, farPlane);
+
+    const uint32_t renderW = feature->RenderWidth();
+    const uint32_t renderH = feature->RenderHeight();
+    const uint32_t outputW = feature->TargetWidth();
+    const uint32_t outputH = feature->TargetHeight();
+    const bool depthInverted = feature->DepthInverted();
+    const bool lowResMv = feature->LowResMV();
+
+    D3D11_TEXTURE2D_DESC depthDesc {};
+    depthTex->GetDesc(&depthDesc);
+    const uint32_t dSubW = (renderW > 0u && renderW <= depthDesc.Width) ? renderW : depthDesc.Width;
+    const uint32_t dSubH = (renderH > 0u && renderH <= depthDesc.Height) ? renderH : depthDesc.Height;
+
+    uint32_t mvSubW = 0u;
+    uint32_t mvSubH = 0u;
+    uint32_t mvFmt = 0u;
+    if (mvTex)
+    {
+        D3D11_TEXTURE2D_DESC mvDesc {};
+        mvTex->GetDesc(&mvDesc);
+        mvFmt = static_cast<uint32_t>(mvDesc.Format);
+        mvSubW = lowResMv ? ((renderW > 0u && renderW <= mvDesc.Width) ? renderW : mvDesc.Width)
+                          : ((outputW > 0u && outputW <= mvDesc.Width) ? outputW : mvDesc.Width);
+        mvSubH = lowResMv ? ((renderH > 0u && renderH <= mvDesc.Height) ? renderH : mvDesc.Height)
+                          : ((outputH > 0u && outputH <= mvDesc.Height) ? outputH : mvDesc.Height);
+    }
+
+    reflex2::UpscalerFrameInputs in {};
+    in.depthW = dSubW;
+    in.depthH = dSubH;
+    in.mvW = mvSubW;
+    in.mvH = mvSubH;
+    in.mvScaleX = mvScaleX;
+    in.mvScaleY = mvScaleY;
+    in.renderW = renderW;
+    in.renderH = renderH;
+    in.outputW = outputW;
+    in.outputH = outputH;
+    in.fovYRad = fovYRad;
+    in.nearPlane = nearPlane;
+    in.farPlane = farPlane;
+    in.depthInverted = depthInverted;
+    in.frameId = frameId;
+
+    const bool ok = Reflex2Dx11Bridge::CopyUpscalerInputsToDx12(
+        dx11Device, dx11Ctx, depthTex.Get(), mvTex.Get(), in,
+        [](const reflex2::UpscalerFrameInputs& filled, ID3D12GraphicsCommandList* cmdList)
+        { g_engine.onUpscalerInputs(filled, cmdList); });
+
+    if (ok && !g_loggedFirstUpscaler)
+    {
+        g_loggedFirstUpscaler = true;
+        LOG_INFO("Reflex2: first DX11->DX12 upscaler capture (depth={}x{} depthFmt={}, mv={}x{} mvFmt={}, "
+                 "scale=({:.2f},{:.2f}), fov={:.1f} deg, depthInv={})",
+                 dSubW, dSubH, static_cast<uint32_t>(depthDesc.Format), mvSubW, mvSubH, mvFmt, mvScaleX, mvScaleY,
+                 reflex2::math::radToDeg(fovYRad), depthInverted);
+    }
 }
 
 void SetHostFrameGenActive(bool active) { g_engine.setHostFrameGenActive(active); }
@@ -794,37 +978,18 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         ID3D12Device* device = nullptr;
         if (SUCCEEDED(cq->GetDevice(IID_PPV_ARGS(&device))) && device)
         {
-            if (loadNgxEntryPoints())
-            {
-                reflex2::NgxD3D12Callbacks cbs {};
-                cbs.init = ngxInitCb;
-                cbs.allocateParams = ngxAllocateParamsCb;
-                cbs.destroyParams = ngxDestroyParamsCb;
-                cbs.createFeature = ngxCreateFeatureCb;
-                cbs.evaluateFeature = ngxEvaluateFeatureCb;
-                cbs.releaseFeature = ngxReleaseFeatureCb;
-                cbs.setUInt = ngxSetUIntCb;
-                cbs.setVoidPtr = ngxSetVoidPtrCb;
-                cbs.setResource = ngxSetResourceCb;
-
-                const std::wstring dir = findLatewarpDir();
-                const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
-                g_engine.setLogCallback(reflex2LogCb);
-                const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
-                const auto st = g_engine.status();
-                if (ok)
-                    LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
-                else
-                    LOG_ERROR("Reflex2: FrameWarpEngine init failed: {} (dir: {})", st.statusText,
-                              wstring_to_string(dir));
-            }
+            initEngineOnDx12DeviceLocked(device);
             device->Release();
         }
     }
     lock.unlock();
 
     if (g_engine.isInitialized())
+    {
         OptiInput::EnsureReflex2LiveMouseTakeover();
+        if (g_sawUpscalerInputs.load(std::memory_order_acquire))
+            OptiInput::EnsureReflex2ObserveMouseFallback();
+    }
 
     IDXGISwapChain3* sc3 = nullptr;
     if (FAILED(pSwapChain->QueryInterface(IID_PPV_ARGS(&sc3))) || !sc3)
@@ -836,46 +1001,87 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     {
         const bool warped = g_engine.onBeforePresent(cq, backbuffer, frameId);
         if (warped)
-        {
-            const auto st = g_engine.status();
-            if (!g_loggedFirstWarp)
-            {
-                g_loggedFirstWarp = true;
-                const auto bbDesc = backbuffer->GetDesc();
-                LOG_INFO("Reflex2: first frame warped ({}x{}, format={}, cam={}, mv={}, hudless={}, autoHud={}, "
-                         "gunMask={}, depthSnap={})",
-                         st.outputWidth, st.outputHeight, static_cast<uint32_t>(bbDesc.Format),
-                         st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.hudlessActive,
-                         st.temporalHudActive, st.gunMaskActive, st.usingDepthSnapshot);
-            }
-            const ULONGLONG nowMs = GetTickCount64();
-            if (nowMs - g_lastStatsLogTickMs >= 5000ull)
-            {
-                g_lastStatsLogTickMs = nowMs;
-                LOG_INFO("Reflex2 stats: warped={}, skipped={} (ov={}, cam={}), src={}, mv={}, fg={}x, "
-                         "fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
-                         "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, charMask={}, pivot={:.2f}m, "
-                         "blur={}, pad={}, lead=({},{}), delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
-                         "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
-                         "arrivedEvents={}, mouseEvents={}",
-                         st.warpedFrames, st.skippedFrames, st.overflowSkips, st.cameraSkips,
-                         st.usingUniversalCamera ? "MV" : "SL", st.hasMotionVectors, st.detectedFgMultiplier,
-                         st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
-                         st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive,
-                         st.charMaskActive, st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive,
-                         st.drawAheadLeadX, st.drawAheadLeadY,
-                         Config::Instance()->Reflex2InputDelayMs.value_or_default(),
-                         Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
-                         Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
-                         st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating",
-                         st.measuredPitchDegPerCount, st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg,
-                         st.lastPitchDeltaDeg, g_arrivedMouseEvents.load(std::memory_order_relaxed),
-                         g_mouseEvents.load(std::memory_order_relaxed));
-            }
-        }
+            logWarpStatsIfNeeded(static_cast<uint32_t>(backbuffer->GetDesc().Format));
         backbuffer->Release();
     }
     sc3->Release();
+}
+
+void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, uint32_t frameId)
+{
+    if (!pSwapChain || !dx11Device || !IsRuntimeAvailable())
+        return;
+
+    if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
+    {
+        OptiInput::RestoreReflex2OriginalMouseRegistration();
+        if (g_engine.isInitialized())
+        {
+            syncConfigToEngine();
+            g_engine.onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
+        }
+        return;
+    }
+
+    if (MenuOverlayBase::IsVisible())
+    {
+        if (g_engine.isInitialized())
+        {
+            syncConfigToEngine();
+            g_engine.onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
+        }
+        return;
+    }
+
+    syncConfigToEngine();
+
+    std::unique_lock lock(g_bridgeMutex);
+    if (!g_initAttempted)
+    {
+        if (!g_sawUpscalerInputs.load(std::memory_order_acquire))
+            return;
+
+        ID3D12Device* dx12Device = nullptr;
+        ID3D12CommandQueue* dx12Queue = nullptr;
+        if (!Reflex2Dx11Bridge::EnsureDx12(dx11Device, dx12Device, dx12Queue))
+        {
+            g_waitingForNgx.store(true, std::memory_order_release);
+            if (!g_loggedWaitingForNgx)
+            {
+                g_loggedWaitingForNgx = true;
+                LOG_INFO("Reflex2: waiting for DX11->DX12 bridge and NGX D3D12 session");
+            }
+            return;
+        }
+
+        g_waitingForNgx.store(false, std::memory_order_release);
+        g_initAttempted = true;
+        g_usingDx11Bridge.store(true, std::memory_order_release);
+        initEngineOnDx12DeviceLocked(dx12Device);
+    }
+    lock.unlock();
+
+    if (!g_engine.isInitialized())
+        return;
+
+    OptiInput::EnsureReflex2LiveMouseTakeover();
+    if (g_sawUpscalerInputs.load(std::memory_order_acquire))
+        OptiInput::EnsureReflex2ObserveMouseFallback();
+
+    const bool warped = Reflex2Dx11Bridge::RunPresentRoundTrip(
+        pSwapChain, dx11Device, [frameId](ID3D12CommandQueue* q, ID3D12Resource* shared12)
+        { return g_engine.onBeforePresent(q, shared12, frameId); });
+    if (warped)
+    {
+        uint32_t bbFmt = 0;
+        if (!g_loggedFirstWarp)
+        {
+            DXGI_SWAP_CHAIN_DESC sd {};
+            if (SUCCEEDED(pSwapChain->GetDesc(&sd)))
+                bbFmt = static_cast<uint32_t>(sd.BufferDesc.Format);
+        }
+        logWarpStatsIfNeeded(bbFmt);
+    }
 }
 
 reflex2::WarpStatus GetStatus() { return g_engine.status(); }
@@ -883,7 +1089,10 @@ reflex2::WarpStatus GetStatus() { return g_engine.status(); }
 void RetryInit()
 {
     std::scoped_lock lock(g_bridgeMutex);
+    g_engineInitialized.store(false, std::memory_order_release);
     g_engine.shutdown();
+    Reflex2Dx11Bridge::Shutdown();
+    g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted = false;
     g_waitingForNgx.store(false, std::memory_order_release);
     g_loggedWaitingForNgx = false;
@@ -942,7 +1151,7 @@ void RenderMenu(Config* config, float menuResScale)
             const auto textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(textColor.x, textColor.y * 0.8f, 0.0f, textColor.w));
             Reflex2StatusTextWrapped(menuScale, "%s",
-                                     st.statusText.empty() ? "Waiting for D3D12 Present..." : st.statusText.c_str());
+                                     st.statusText.empty() ? "Waiting for Present..." : st.statusText.c_str());
             ImGui::PopStyleColor();
             if (ImGui::SmallButton("Retry"))
                 RetryInit();
@@ -961,12 +1170,14 @@ void RenderMenu(Config* config, float menuResScale)
             }
             else
             {
+                const char* camMode = g_usingDx11Bridge.load(std::memory_order_relaxed)
+                                          ? "DX11->DX12, MV"
+                                          : (st.usingUniversalCamera ? "MV" : "SL");
                 const char* hudMode = st.hudlessActive ? "HUD-less" : (st.temporalHudActive ? "auto HUD" : "base");
                 Reflex2StatusTextWrapped(menuScale, "Active - %ux%u (%s, %s%s%s%s%s) | %llu warped / %llu skipped",
-                                         st.outputWidth, st.outputHeight, st.usingUniversalCamera ? "MV" : "SL",
-                                         hudMode, st.gunMaskActive ? ", gun mask" : "",
-                                         st.charMaskActive ? ", char mask" : "", st.mirrorEdgePadActive ? ", pad" : "",
-                                         st.drawAheadActive ? ", lead" : "",
+                                         st.outputWidth, st.outputHeight, camMode, hudMode,
+                                         st.gunMaskActive ? ", gun mask" : "", st.charMaskActive ? ", char mask" : "",
+                                         st.mirrorEdgePadActive ? ", pad" : "", st.drawAheadActive ? ", lead" : "",
                                          static_cast<unsigned long long>(st.warpedFrames),
                                          static_cast<unsigned long long>(st.skippedFrames));
             }
@@ -979,7 +1190,7 @@ void RenderMenu(Config* config, float menuResScale)
         }
         else
         {
-            Reflex2StatusTextWrapped(menuScale, "Waiting for Streamline camera and depth (skipped: %llu).",
+            Reflex2StatusTextWrapped(menuScale, "Waiting for camera and depth (skipped: %llu).",
                                      static_cast<unsigned long long>(st.skippedFrames));
         }
 
@@ -1167,7 +1378,7 @@ void RenderMenu(Config* config, float menuResScale)
                 config->Reflex2ThirdPersonPivotMeters = pivot;
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Override orbit pivot distance in meters for 3rd-Person Char Mask (0 = auto).");
-            static constexpr const char* kCameraSourceItems[] = { "Auto", "Streamline Only", "Universal (DX12 MV)" };
+            static constexpr const char* kCameraSourceItems[] = { "Auto", "Streamline Only", "Universal (MV)" };
             int camSource = config->Reflex2CameraSource.value_or_default();
             if (camSource < 0 || camSource > 2)
                 camSource = 0;
@@ -1231,7 +1442,10 @@ void Shutdown()
 {
     OptiInput::RestoreReflex2OriginalMouseRegistration();
     std::scoped_lock lock(g_bridgeMutex);
+    g_engineInitialized.store(false, std::memory_order_release);
     g_engine.shutdown();
+    Reflex2Dx11Bridge::Shutdown();
+    g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted = false;
     g_waitingForNgx.store(false, std::memory_order_release);
     g_loggedWaitingForNgx = false;

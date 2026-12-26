@@ -893,6 +893,9 @@
     <ClInclude Include="low_latency\Reflex2Bridge.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="low_latency\Reflex2Dx11Bridge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="low_latency\Reflex2ExternalPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1575,6 +1578,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="low_latency\Reflex2Bridge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="low_latency\Reflex2Dx11Bridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\external\optiscaler-reflex2\src\math.cpp">

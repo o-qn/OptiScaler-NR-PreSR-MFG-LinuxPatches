@@ -413,6 +413,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="hooks\Xell_Hooks.h" />
     <ClInclude Include="low_latency\ll_util.h" />
     <ClInclude Include="low_latency\Reflex2Bridge.h" />
+    <ClInclude Include="low_latency\Reflex2Dx11Bridge.h" />
     <ClInclude Include="low_latency\Reflex2ExternalPolicy.h" />
     <ClInclude Include="nvapi\fakenvapi\log.h" />
     <ClInclude Include="nvapi\fakenvapi\low_latency.h" />
@@ -759,6 +760,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="inputs\XeSS_Dx11.cpp" />
     <ClCompile Include="low_latency\ll_util.cpp" />
     <ClCompile Include="low_latency\Reflex2Bridge.cpp" />
+    <ClCompile Include="low_latency\Reflex2Dx11Bridge.cpp" />
     <ClCompile Include="..\external\optiscaler-reflex2\src\math.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='ReleaseDebug|x64'">NotUsing</PrecompiledHeader>
