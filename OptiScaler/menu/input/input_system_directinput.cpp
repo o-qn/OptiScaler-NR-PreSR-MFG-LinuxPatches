@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "input_system_internal.h"
 
+#include <low_latency/Reflex2Bridge.h>
 #include <detours/detours.h>
 
 #include <cstring>
@@ -897,10 +898,11 @@ HRESULT WINAPI hkDirectInputCreateDeviceW(void* directInput, REFGUID guid, void*
 HRESULT WINAPI hkDirectInputGetDeviceState(void* device, DWORD dataSize, LPVOID data)
 {
     DirectInputGetDeviceState_t original = nullptr;
+    DirectInputDeviceKind kind = DirectInputDeviceKind::Other;
 
     {
         std::unique_lock lock(_state.Mutex);
-        const DirectInputDeviceKind kind = GetDirectInputDeviceKindLocked(device);
+        kind = GetDirectInputDeviceKindLocked(device);
         _state.DirectInputGetDeviceStateCallCount++;
 
         if (ShouldBlockDirectInputDeviceLocked(kind))
@@ -927,8 +929,14 @@ HRESULT WINAPI hkDirectInputGetDeviceState(void* device, DWORD dataSize, LPVOID 
     if (original == nullptr)
         return DIERR_GENERIC;
 
-    ScopedHookBypass bypass;
-    return original(device, dataSize, data);
+    HRESULT hr = DIERR_GENERIC;
+    {
+        ScopedHookBypass bypass;
+        hr = original(device, dataSize, data);
+    }
+    if (SUCCEEDED(hr) && kind == DirectInputDeviceKind::Mouse)
+        Reflex2Bridge::OnGameMouseRead();
+    return hr;
 }
 
 HRESULT WINAPI hkDirectInputGetDeviceData(void* device, DWORD objectDataSize, LPDIDEVICEOBJECTDATA data, LPDWORD inOut,
@@ -966,8 +974,14 @@ HRESULT WINAPI hkDirectInputGetDeviceData(void* device, DWORD objectDataSize, LP
         if (original == nullptr)
             return DIERR_GENERIC;
 
-        ScopedHookBypass bypass;
-        return original(device, objectDataSize, data, inOut, flags);
+        HRESULT hr = DIERR_GENERIC;
+        {
+            ScopedHookBypass bypass;
+            hr = original(device, objectDataSize, data, inOut, flags);
+        }
+        if (SUCCEEDED(hr) && kind == DirectInputDeviceKind::Mouse && (flags & DIGDD_PEEK) == 0)
+            Reflex2Bridge::OnGameMouseRead();
+        return hr;
     }
 
     // GetDeviceData is backed by a buffered event queue. Returning zero without

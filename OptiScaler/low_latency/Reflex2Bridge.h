@@ -40,6 +40,7 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
 void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11Ctx, NVSDK_NGX_Parameter* params,
                             IFeature_Dx11* feature, uint32_t frameId);
 void OnRawMouseDelta(int32_t dx, int32_t dy);
+void OnGameMouseRead();
 uint64_t OnRawMouseArrived(int32_t dx, int32_t dy);
 void OnRawMouseConsumed(uint64_t seq, int64_t leadTotalX = 0, int64_t leadTotalY = 0);
 uint64_t CurrentRawMouseSeq();

@@ -58,6 +58,7 @@ bool g_loggedFirstUpscaler = false;
 bool g_loggedFirstReflexMarker = false;
 std::atomic<bool> g_sawUpscalerInputs { false };
 std::atomic<bool> g_usingDx11Bridge { false };
+std::atomic<bool> g_engineInitialized { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
 std::atomic<uint64_t> g_mouseEvents { 0 };
 std::atomic<uint64_t> g_arrivedMouseEvents { 0 };
@@ -428,6 +429,15 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     g_engine.onStreamlineConstants(cam);
 }
 
+void OnGameMouseRead()
+{
+    if (!g_engineInitialized.load(std::memory_order_acquire) ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default())
+        return;
+
+    g_engine.onGameMouseRead();
+}
+
 void OnRawMouseDelta(int32_t dx, int32_t dy)
 {
     if ((dx == 0 && dy == 0) || !IsRuntimeAvailable() ||
@@ -690,6 +700,7 @@ bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
     const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
     g_engine.setLogCallback(reflex2LogCb);
     const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
+    g_engineInitialized.store(ok, std::memory_order_release);
     const auto st = g_engine.status();
     if (ok)
         LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
@@ -1078,6 +1089,7 @@ reflex2::WarpStatus GetStatus() { return g_engine.status(); }
 void RetryInit()
 {
     std::scoped_lock lock(g_bridgeMutex);
+    g_engineInitialized.store(false, std::memory_order_release);
     g_engine.shutdown();
     Reflex2Dx11Bridge::Shutdown();
     g_usingDx11Bridge.store(false, std::memory_order_release);
@@ -1430,6 +1442,7 @@ void Shutdown()
 {
     OptiInput::RestoreReflex2OriginalMouseRegistration();
     std::scoped_lock lock(g_bridgeMutex);
+    g_engineInitialized.store(false, std::memory_order_release);
     g_engine.shutdown();
     Reflex2Dx11Bridge::Shutdown();
     g_usingDx11Bridge.store(false, std::memory_order_release);
