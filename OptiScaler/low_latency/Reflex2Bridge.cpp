@@ -43,7 +43,15 @@ namespace
 {
 
 std::mutex g_bridgeMutex;
-reflex2::FrameWarpEngine g_engine;
+reflex2::FrameWarpEngine& engine()
+{
+    // Deliberately leaked: never run ~FrameWarpEngine() during DLL_PROCESS_DETACH
+    // when worker threads and _nvngx.dll may already be gone. Explicit Shutdown()
+    // from ShutdownDx12() is the sole teardown path.
+    static auto* instance = new reflex2::FrameWarpEngine();
+    return *instance;
+}
+std::atomic<bool> g_ngxShuttingDown { false };
 bool g_initAttempted = false;
 std::atomic<bool> g_waitingForNgx { false };
 bool g_loggedWaitingForNgx = false;
@@ -264,7 +272,7 @@ void syncConfigToEngine()
     wc.invertY = cfg->Reflex2InvertY.value_or_default();
     wc.autoSensitivity = cfg->Reflex2AutoSensitivity.value_or_default();
     wc.skipWhenCameraStill = cfg->Reflex2SkipWhenCameraStill.value_or_default();
-    g_engine.setConfig(wc);
+    engine().setConfig(wc);
 }
 
 bool isFiniteVec3(const sl::float3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
@@ -369,17 +377,17 @@ void RefreshRuntimeAvailability()
     if (found)
     {
         std::scoped_lock lock(g_bridgeMutex);
-        if (g_initAttempted && !g_engine.isInitialized())
+        if (g_initAttempted && !engine().isInitialized())
             g_initAttempted = false;
     }
 }
 
-bool IsD3D12Ready() { return g_engine.isInitialized(); }
+bool IsD3D12Ready() { return engine().isInitialized(); }
 
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
 {
     if (!IsRuntimeAvailable() ||
-        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !engine().isInitialized()))
         return;
 
     if (!isFiniteVec3(values.cameraRight) || !isFiniteVec3(values.cameraUp) || !isFiniteVec3(values.cameraFwd) ||
@@ -426,7 +434,7 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
                  cam.fovYRad, cam.depthInverted);
     }
 
-    g_engine.onStreamlineConstants(cam);
+    engine().onStreamlineConstants(cam);
 }
 
 void OnGameMouseRead()
@@ -435,13 +443,13 @@ void OnGameMouseRead()
         !Config::Instance()->Reflex2FrameWarp.value_or_default())
         return;
 
-    g_engine.onGameMouseRead();
+    engine().onGameMouseRead();
 }
 
 void OnRawMouseDelta(int32_t dx, int32_t dy)
 {
     if ((dx == 0 && dy == 0) || !IsRuntimeAvailable() ||
-        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !engine().isInitialized()))
         return;
 
     if (!g_loggedFirstMouse)
@@ -451,14 +459,14 @@ void OnRawMouseDelta(int32_t dx, int32_t dy)
     }
 
     g_mouseEvents.fetch_add(1, std::memory_order_relaxed);
-    g_engine.onRawMouseDelta(dx, dy);
+    engine().onRawMouseDelta(dx, dy);
 }
 
 uint64_t OnRawMouseArrived(int32_t dx, int32_t dy)
 {
     if ((dx == 0 && dy == 0) || !IsRuntimeAvailable() ||
-        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
-        return g_engine.currentRawMouseSeq();
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !engine().isInitialized()))
+        return engine().currentRawMouseSeq();
 
     if (!g_loggedFirstMouse)
     {
@@ -467,34 +475,35 @@ uint64_t OnRawMouseArrived(int32_t dx, int32_t dy)
     }
 
     g_arrivedMouseEvents.fetch_add(1, std::memory_order_relaxed);
-    return g_engine.onRawMouseArrived(dx, dy);
+    return engine().onRawMouseArrived(dx, dy);
 }
 
 void OnRawMouseConsumed(uint64_t seq, int64_t leadTotalX, int64_t leadTotalY)
 {
     if (seq != 0)
-        g_engine.onRawMouseConsumed(seq, leadTotalX, leadTotalY);
+        engine().onRawMouseConsumed(seq, leadTotalX, leadTotalY);
 }
 
 void ComputeDrawAheadForGamePacket(int32_t rawDx, int32_t rawDy, int32_t& outAddDx, int32_t& outAddDy,
                                    int64_t& outLeadTotalX, int64_t& outLeadTotalY)
 {
-    g_engine.computeDrawAheadPacketDelta(rawDx, rawDy, outAddDx, outAddDy, outLeadTotalX, outLeadTotalY);
+    engine().computeDrawAheadPacketDelta(rawDx, rawDy, outAddDx, outAddDy, outLeadTotalX, outLeadTotalY);
 }
 
 bool PollDrawAheadSettle(int32_t& outSettleDx, int32_t& outSettleDy, int64_t& outLeadTotalX, int64_t& outLeadTotalY)
 {
-    return g_engine.pollDrawAheadSettle(outSettleDx, outSettleDy, outLeadTotalX, outLeadTotalY);
+    return engine().pollDrawAheadSettle(outSettleDx, outSettleDy, outLeadTotalX, outLeadTotalY);
 }
 
-void ResetDrawAheadLead() { g_engine.resetDrawAheadLead(); }
+void ResetDrawAheadLead() { engine().resetDrawAheadLead(); }
 
-uint64_t CurrentRawMouseSeq() { return g_engine.currentRawMouseSeq(); }
+uint64_t CurrentRawMouseSeq() { return engine().currentRawMouseSeq(); }
 
 void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t frameId,
                       ID3D12GraphicsCommandList* cmdList)
 {
-    if (!tags || numTags == 0 || !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+    if (!tags || numTags == 0 || g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable() ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default() || !engine().isInitialized())
         return;
 
     ID3D12Resource* depth = nullptr;
@@ -549,7 +558,7 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
 
     if (depth || hudless)
     {
-        ID3D12GraphicsCommandList* safeCmdList = g_engine.isInitialized() ? cmdList : nullptr;
+        ID3D12GraphicsCommandList* safeCmdList = engine().isInitialized() ? cmdList : nullptr;
         if (depth && !g_loggedFirstDepth)
         {
             g_loggedFirstDepth = true;
@@ -564,26 +573,26 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
                 "Reflex2: first Streamline HUD-less tag ({}x{}, format={}, state=0x{:X}, lifecycle={}, hasCmdList={})",
                 hudlessW, hudlessH, hudlessFmt, hudlessState, hudlessLifecycle, safeCmdList != nullptr);
         }
-        g_engine.onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState, hudlessState,
+        engine().onStreamlineResources(depth, depthW, depthH, hudless, hudlessW, hudlessH, depthState, hudlessState,
                                        frameId, safeCmdList, depthLifecycle, hudlessLifecycle);
     }
 }
 
 void OnStreamlineEvaluate(uint32_t featureId, uint32_t frameId, ID3D12GraphicsCommandList* cmdList)
 {
-    if (!IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default() ||
-        !g_engine.isInitialized() || !cmdList)
+    if (g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable() ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default() || !engine().isInitialized() || !cmdList)
         return;
 
     // 0 = kFeatureDLSS, 1001 = kFeatureDLSS_RR
     if (featureId == 0u || featureId == 1001u)
-        g_engine.onStreamlineEvaluate(frameId, cmdList);
+        engine().onStreamlineEvaluate(frameId, cmdList);
 }
 
 void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
 {
     if (!IsRuntimeAvailable() ||
-        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !engine().isInitialized()))
         return;
 
     g_lastStreamlineMarkerTickMs.store(GetTickCount64(), std::memory_order_release);
@@ -596,7 +605,7 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
             g_loggedFirstSimStart = true;
             LOG_INFO("Reflex2: first eSimulationStart marker received (frame={})", frameId);
         }
-        g_engine.onSimulationStart(frameId);
+        engine().onSimulationStart(frameId);
     }
     else if (marker == 4u)
     {
@@ -605,14 +614,14 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
             g_loggedFirstPresentStart = true;
             LOG_INFO("Reflex2: first ePresentStart marker received (frame={})", frameId);
         }
-        g_engine.onPresentStart(frameId);
+        engine().onPresentStart(frameId);
     }
 }
 
 void OnReflexMarker(uint32_t marker, uint32_t frameId)
 {
     if (!IsRuntimeAvailable() ||
-        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !g_engine.isInitialized()))
+        (!Config::Instance()->Reflex2FrameWarp.value_or_default() && !engine().isInitialized()))
         return;
 
     // Prefer Streamline markers when active so exact sl::FrameToken IDs stay untouched.
@@ -628,11 +637,11 @@ void OnReflexMarker(uint32_t marker, uint32_t frameId)
             g_loggedFirstReflexMarker = true;
             LOG_INFO("Reflex2: first NVAPI SIMULATION_START marker received (frame={})", frameId);
         }
-        g_engine.onSimulationStart(frameId);
+        engine().onSimulationStart(frameId);
     }
     else if (marker == 4u)
     {
-        g_engine.onPresentStart(frameId);
+        engine().onPresentStart(frameId);
     }
 }
 
@@ -698,10 +707,10 @@ bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
 
     const std::wstring dir = findLatewarpDir();
     const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
-    g_engine.setLogCallback(reflex2LogCb);
-    const bool ok = g_engine.initialize(device, cbs, dir, logDir, false);
+    engine().setLogCallback(reflex2LogCb);
+    const bool ok = engine().initialize(device, cbs, dir, logDir, false);
     g_engineInitialized.store(ok, std::memory_order_release);
-    const auto st = g_engine.status();
+    const auto st = engine().status();
     if (ok)
         LOG_INFO("Reflex2: FrameWarpEngine initialized (dir: {})", wstring_to_string(dir));
     else
@@ -711,7 +720,7 @@ bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
 
 void logWarpStatsIfNeeded(uint32_t bbFormat)
 {
-    const auto st = g_engine.status();
+    const auto st = engine().status();
     const bool dx11Bridge = g_usingDx11Bridge.load(std::memory_order_relaxed);
     const char* srcLabel = dx11Bridge ? "DX11->DX12 MV" : (st.usingUniversalCamera ? "MV" : "SL");
     if (!g_loggedFirstWarp)
@@ -751,11 +760,12 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
                             bool lowResMv, uint32_t frameId)
 {
     (void) device;
-    if (!cmdList || !depth || !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
+    if (!cmdList || !depth || g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable() ||
+        !Config::Instance()->Reflex2FrameWarp.value_or_default())
         return;
 
     g_sawUpscalerInputs.store(true, std::memory_order_release);
-    if (!g_engine.isInitialized())
+    if (!engine().isInitialized())
         return;
 
     float mvScaleX = 1.0f;
@@ -817,14 +827,14 @@ void OnDx12UpscalerEvaluate(ID3D12Device* device, ID3D12GraphicsCommandList* cmd
             reflex2::math::radToDeg(fovYRad), depthInverted);
     }
 
-    g_engine.onUpscalerInputs(in, cmdList);
+    engine().onUpscalerInputs(in, cmdList);
 }
 
 void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11Ctx, NVSDK_NGX_Parameter* params,
                             IFeature_Dx11* feature, uint32_t frameId)
 {
-    if (!dx11Device || !dx11Ctx || !params || !feature || !IsRuntimeAvailable() ||
-        !Config::Instance()->Reflex2FrameWarp.value_or_default())
+    if (!dx11Device || !dx11Ctx || !params || !feature || g_ngxShuttingDown.load(std::memory_order_acquire) ||
+        !IsRuntimeAvailable() || !Config::Instance()->Reflex2FrameWarp.value_or_default())
         return;
 
     ID3D11Resource* depthRes = nullptr;
@@ -844,7 +854,7 @@ void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11C
     g_sawUpscalerInputs.store(true, std::memory_order_release);
     g_usingDx11Bridge.store(true, std::memory_order_release);
 
-    if (!g_engine.isInitialized())
+    if (!engine().isInitialized())
         return;
 
     float mvScaleX = 1.0f;
@@ -900,7 +910,7 @@ void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11C
     const bool ok = Reflex2Dx11Bridge::CopyUpscalerInputsToDx12(
         dx11Device, dx11Ctx, depthTex.Get(), mvTex.Get(), in,
         [](const reflex2::UpscalerFrameInputs& filled, ID3D12GraphicsCommandList* cmdList)
-        { g_engine.onUpscalerInputs(filled, cmdList); });
+        { engine().onUpscalerInputs(filled, cmdList); });
 
     if (ok && !g_loggedFirstUpscaler)
     {
@@ -912,30 +922,30 @@ void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11C
     }
 }
 
-void SetHostFrameGenActive(bool active) { g_engine.setHostFrameGenActive(active); }
+void SetHostFrameGenActive(bool active) { engine().setHostFrameGenActive(active); }
 
 void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_t frameId)
 {
-    if (!pSwapChain || !cq || !IsRuntimeAvailable())
+    if (!pSwapChain || !cq || g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable())
         return;
 
     if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
     {
         OptiInput::RestoreReflex2OriginalMouseRegistration();
-        if (g_engine.isInitialized())
+        if (engine().isInitialized())
         {
             syncConfigToEngine();
-            g_engine.onBeforePresent(cq, nullptr, frameId);
+            engine().onBeforePresent(cq, nullptr, frameId);
         }
         return;
     }
 
     if (MenuOverlayBase::IsVisible())
     {
-        if (g_engine.isInitialized())
+        if (engine().isInitialized())
         {
             syncConfigToEngine();
-            g_engine.onBeforePresent(cq, nullptr, frameId);
+            engine().onBeforePresent(cq, nullptr, frameId);
         }
         return;
     }
@@ -943,6 +953,8 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     syncConfigToEngine();
 
     std::unique_lock lock(g_bridgeMutex);
+    if (g_ngxShuttingDown.load(std::memory_order_acquire))
+        return;
     if (!g_initAttempted)
     {
         if (!NVNGXProxy::IsDx12Inited())
@@ -984,7 +996,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     }
     lock.unlock();
 
-    if (g_engine.isInitialized())
+    if (engine().isInitialized())
     {
         OptiInput::EnsureReflex2LiveMouseTakeover();
         if (g_sawUpscalerInputs.load(std::memory_order_acquire))
@@ -999,7 +1011,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     const UINT bbIdx = sc3->GetCurrentBackBufferIndex();
     if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
     {
-        const bool warped = g_engine.onBeforePresent(cq, backbuffer, frameId);
+        const bool warped = engine().onBeforePresent(cq, backbuffer, frameId);
         if (warped)
             logWarpStatsIfNeeded(static_cast<uint32_t>(backbuffer->GetDesc().Format));
         backbuffer->Release();
@@ -1009,26 +1021,26 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
 
 void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, uint32_t frameId)
 {
-    if (!pSwapChain || !dx11Device || !IsRuntimeAvailable())
+    if (!pSwapChain || !dx11Device || g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable())
         return;
 
     if (!Config::Instance()->Reflex2FrameWarp.value_or_default())
     {
         OptiInput::RestoreReflex2OriginalMouseRegistration();
-        if (g_engine.isInitialized())
+        if (engine().isInitialized())
         {
             syncConfigToEngine();
-            g_engine.onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
+            engine().onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
         }
         return;
     }
 
     if (MenuOverlayBase::IsVisible())
     {
-        if (g_engine.isInitialized())
+        if (engine().isInitialized())
         {
             syncConfigToEngine();
-            g_engine.onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
+            engine().onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
         }
         return;
     }
@@ -1036,6 +1048,8 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
     syncConfigToEngine();
 
     std::unique_lock lock(g_bridgeMutex);
+    if (g_ngxShuttingDown.load(std::memory_order_acquire))
+        return;
     if (!g_initAttempted)
     {
         if (!g_sawUpscalerInputs.load(std::memory_order_acquire))
@@ -1061,7 +1075,7 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
     }
     lock.unlock();
 
-    if (!g_engine.isInitialized())
+    if (!engine().isInitialized())
         return;
 
     OptiInput::EnsureReflex2LiveMouseTakeover();
@@ -1070,7 +1084,7 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
 
     const bool warped = Reflex2Dx11Bridge::RunPresentRoundTrip(
         pSwapChain, dx11Device, [frameId](ID3D12CommandQueue* q, ID3D12Resource* shared12)
-        { return g_engine.onBeforePresent(q, shared12, frameId); });
+        { return engine().onBeforePresent(q, shared12, frameId); });
     if (warped)
     {
         uint32_t bbFmt = 0;
@@ -1084,13 +1098,15 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
     }
 }
 
-reflex2::WarpStatus GetStatus() { return g_engine.status(); }
+reflex2::WarpStatus GetStatus() { return engine().status(); }
 
 void RetryInit()
 {
+    if (g_ngxShuttingDown.load(std::memory_order_acquire))
+        return;
     std::scoped_lock lock(g_bridgeMutex);
     g_engineInitialized.store(false, std::memory_order_release);
-    g_engine.shutdown();
+    engine().shutdown();
     Reflex2Dx11Bridge::Shutdown();
     g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted = false;
@@ -1121,7 +1137,7 @@ void RenderMenu(Config* config, float menuResScale)
         bool enabled = config->Reflex2FrameWarp.value_or_default();
         const bool runtimeAvailable = IsRuntimeAvailable();
         const bool waitingForNgx = g_waitingForNgx.load(std::memory_order_acquire);
-        const auto st = g_engine.status();
+        const auto st = engine().status();
 
         if (!runtimeAvailable)
         {
@@ -1438,13 +1454,26 @@ void RenderMenu(Config* config, float menuResScale)
     }
 }
 
+void BeginNgxShutdown()
+{
+    g_ngxShuttingDown.store(true, std::memory_order_release);
+    Shutdown();
+}
+
+void EndNgxShutdown() { g_ngxShuttingDown.store(false, std::memory_order_release); }
+
 void Shutdown()
 {
     OptiInput::RestoreReflex2OriginalMouseRegistration();
     std::scoped_lock lock(g_bridgeMutex);
     g_engineInitialized.store(false, std::memory_order_release);
-    g_engine.shutdown();
+    engine().shutdown();
     Reflex2Dx11Bridge::Shutdown();
+    g_ngxAllocateParams = nullptr;
+    g_ngxDestroyParams = nullptr;
+    g_ngxCreateFeature = nullptr;
+    g_ngxEvaluateFeature = nullptr;
+    g_ngxReleaseFeature = nullptr;
     g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted = false;
     g_waitingForNgx.store(false, std::memory_order_release);
@@ -1464,9 +1493,6 @@ void Shutdown()
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
     g_lastStatsLogTickMs = 0;
     g_debugZoomOut = 0.0f;
-    g_runtimeAvailState.store(-1, std::memory_order_release);
-    g_cachedLatewarpDir.clear();
-    g_loggedRuntimeAvailability = false;
 }
 
 } // namespace Reflex2Bridge
