@@ -431,6 +431,34 @@ void wrapReflex2MarkerFunction(const char* functionName, void*& function)
         tryWrap(g_oReflex2_slReflexSetMarker, &hkReflex2_slReflexSetMarkerCommon, s_loggedReflexConflict);
     }
 }
+
+PFnSlPCLSetMarkerReflex2 loadMarkerTarget(PFnSlPCLSetMarkerReflex2& slot)
+{
+    return std::atomic_ref<PFnSlPCLSetMarkerReflex2>(slot).load(std::memory_order_acquire);
+}
+
+bool tryStoreMarkerTarget(PFnSlPCLSetMarkerReflex2& slot, PFnSlPCLSetMarkerReflex2 candidate, const char* functionName,
+                          std::atomic<bool>& loggedConflict)
+{
+    if (candidate == nullptr)
+        return false;
+
+    std::atomic_ref<PFnSlPCLSetMarkerReflex2> atomicSlot(slot);
+    PFnSlPCLSetMarkerReflex2 expected = nullptr;
+    if (atomicSlot.compare_exchange_strong(expected, candidate, std::memory_order_acq_rel, std::memory_order_acquire) ||
+        expected == candidate)
+    {
+        return true;
+    }
+
+    if (!loggedConflict.exchange(true, std::memory_order_acq_rel))
+    {
+        LOG_WARN("StreamlineHooks: {} resolved to a different pointer ({:#x} vs {:#x}); leaving unwrapped",
+                 functionName, reinterpret_cast<uintptr_t>(candidate), reinterpret_cast<uintptr_t>(expected));
+    }
+
+    return false;
+}
 } // namespace
 
 sl::Result StreamlineHooks::hkslGetFeatureFunction(sl::Feature feature, const char* functionName, void*& function)
@@ -1958,8 +1986,19 @@ void* StreamlineHooks::hkreflex_slGetPluginFunction(const char* functionName)
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
          State::Instance().activeFgInput == FGInput::DLSSG || Reflex2Bridge::IsRuntimeAvailable()))
     {
-        o_slReflexSetMarker = (decltype(&slPCLSetMarker)) o_reflex_slGetPluginFunction(functionName);
-        return &hkslReflexSetMarker;
+        auto* rawFn = o_reflex_slGetPluginFunction(functionName);
+        if (rawFn == nullptr)
+            return nullptr;
+
+        if (rawFn == reinterpret_cast<void*>(&hkslReflexSetMarker))
+            return rawFn;
+
+        auto candidate = reinterpret_cast<decltype(&slPCLSetMarker)>(rawFn);
+        static std::atomic<bool> s_loggedReflexConflict { false };
+        if (tryStoreMarkerTarget(o_slReflexSetMarker, candidate, functionName, s_loggedReflexConflict))
+            return &hkslReflexSetMarker;
+
+        return rawFn;
     }
 
     return o_reflex_slGetPluginFunction(functionName);
@@ -1987,7 +2026,8 @@ sl::Result StreamlineHooks::hkslReflexSetMarker(sl::PCLMarker marker, const sl::
             if (result == sl::Result::eOk && newFramePointer != nullptr)
             {
                 LOG_WARN("Simulation start marker sent after end marker, offset: {}", correction_offset);
-                return o_slReflexSetMarker ? o_slReflexSetMarker(marker, *newFramePointer) : sl::Result::eOk;
+                const auto orig = loadMarkerTarget(o_slReflexSetMarker);
+                return orig ? orig(marker, *newFramePointer) : sl::Result::eOk;
             }
             LOG_WARN("Simulation marker correction token unavailable for frame {}, result {}", newFrameId,
                      magic_enum::enum_name(result));
@@ -2012,7 +2052,8 @@ sl::Result StreamlineHooks::hkslReflexSetMarker(sl::PCLMarker marker, const sl::
         }
     }
 
-    return o_slReflexSetMarker ? o_slReflexSetMarker(marker, frame) : sl::Result::eOk;
+    const auto orig = loadMarkerTarget(o_slReflexSetMarker);
+    return orig ? orig(marker, frame) : sl::Result::eOk;
 }
 
 sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
@@ -2046,7 +2087,8 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
             if (result == sl::Result::eOk && newFramePointer != nullptr)
             {
                 LOG_WARN("Simulation start marker sent after end marker, offset: {}", correction_offset);
-                return o_slPCLSetMarker(marker, *newFramePointer);
+                const auto orig = loadMarkerTarget(o_slPCLSetMarker);
+                return orig ? orig(marker, *newFramePointer) : sl::Result::eOk;
             }
             LOG_WARN("Simulation marker correction token unavailable for frame {}, result {}", newFrameId,
                      magic_enum::enum_name(result));
@@ -2079,7 +2121,8 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
         }
     }
 
-    return o_slPCLSetMarker(marker, frame);
+    const auto orig = loadMarkerTarget(o_slPCLSetMarker);
+    return orig ? orig(marker, frame) : sl::Result::eOk;
 }
 
 bool StreamlineHooks::hkpcl_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON,
@@ -2111,8 +2154,19 @@ void* StreamlineHooks::hkpcl_slGetPluginFunction(const char* functionName)
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
          State::Instance().activeFgInput == FGInput::DLSSG || Reflex2Bridge::IsRuntimeAvailable()))
     {
-        o_slPCLSetMarker = (decltype(&slPCLSetMarker)) o_pcl_slGetPluginFunction(functionName);
-        return &hkslPCLSetMarker;
+        auto* rawFn = o_pcl_slGetPluginFunction(functionName);
+        if (rawFn == nullptr)
+            return nullptr;
+
+        if (rawFn == reinterpret_cast<void*>(&hkslPCLSetMarker))
+            return rawFn;
+
+        auto candidate = reinterpret_cast<decltype(&slPCLSetMarker)>(rawFn);
+        static std::atomic<bool> s_loggedPclConflict { false };
+        if (tryStoreMarkerTarget(o_slPCLSetMarker, candidate, functionName, s_loggedPclConflict))
+            return &hkslPCLSetMarker;
+
+        return rawFn;
     }
 
     if (strcmp(functionName, "slOnPluginLoad") == 0)
@@ -2330,8 +2384,8 @@ void StreamlineHooks::unhookInterposer()
         g_slSetConstantsAttached.store(false, std::memory_order_release);
         g_slGetFeatureFunctionAttached.store(false, std::memory_order_release);
         g_reflex2NonExternalHooksAttached.store(false, std::memory_order_release);
-        g_oReflex2_slPCLSetMarker.store(nullptr, std::memory_order_release);
-        g_oReflex2_slReflexSetMarker.store(nullptr, std::memory_order_release);
+        // Keep g_oReflex2_sl*SetMarker valid until DLL unload so any game holding a cached wrapper pointer
+        // from slGetFeatureFunction continues forwarding markers instead of silently dropping them.
         Reflex2Bridge::SetStreamlineContext(false, false);
     }
 
@@ -2528,8 +2582,8 @@ void StreamlineHooks::unhookInterposerLogOnly()
     g_logOnlyInterposerModule = nullptr;
     g_reflex2ExternalHooksAttached = false;
     g_externalRenderApi.store(sl::RenderAPI::eCount, std::memory_order_release);
-    g_oReflex2_slPCLSetMarker.store(nullptr, std::memory_order_release);
-    g_oReflex2_slReflexSetMarker.store(nullptr, std::memory_order_release);
+    // Keep g_oReflex2_sl*SetMarker valid until DLL unload so any game holding a cached wrapper pointer
+    // from slGetFeatureFunction continues forwarding markers instead of silently dropping them.
     Reflex2Bridge::SetStreamlineContext(false, false);
 }
 

@@ -145,8 +145,10 @@ int main()
     Check(!unhookLogOnly.empty() && unhookLogOnly.find("o_slSetTag_reflex2Only") != std::string::npos &&
               unhookLogOnly.find("DetourDetach(&(PVOID&) o_slSetTag,") == std::string::npos &&
               unhookLogOnly.find("DetourDetach(&(PVOID&) o_slSetConstants,") == std::string::npos &&
-              unhookLogOnly.find("DetourDetach(&(PVOID&) o_slSetTagForFrame,") == std::string::npos,
-          "unhookInterposerLogOnly detaches only *_reflex2Only hooks");
+              unhookLogOnly.find("DetourDetach(&(PVOID&) o_slSetTagForFrame,") == std::string::npos &&
+              unhookLogOnly.find("g_oReflex2_slPCLSetMarker.store(nullptr") == std::string::npos &&
+              unhookLogOnly.find("g_oReflex2_slReflexSetMarker.store(nullptr") == std::string::npos,
+          "unhookInterposerLogOnly detaches only *_reflex2Only hooks and preserves cached marker trampolines");
 
     const std::string dlssgOpts = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslDLSSGSetOptions(");
     Check(!dlssgOpts.empty() && dlssgOpts.find("o_slDLSSGSetOptions != nullptr") != std::string::npos &&
@@ -232,6 +234,9 @@ int main()
     const std::string setConstants = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslSetConstants(");
     const std::string evalFeature = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslEvaluateFeature(");
     const std::string reflexSetMarker = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslReflexSetMarker(");
+    const std::string pclSetMarker = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslPCLSetMarker(");
+    const std::string loadMarkerFn = FunctionBody(slHooks, "PFnSlPCLSetMarkerReflex2 loadMarkerTarget(");
+    const std::string storeMarkerFn = FunctionBody(slHooks, "bool tryStoreMarkerTarget(");
 
     Check(!hkslInit.empty() &&
               hkslInit.find("const bool isD3D12Compat = renderApi != sl::RenderAPI::eD3D11 && renderApi != "
@@ -300,12 +305,10 @@ int main()
             unhookElse.find("g_slSetConstantsAttached.store(false, std::memory_order_release)") != std::string::npos &&
             unhookElse.find("g_slGetFeatureFunctionAttached.store(false, std::memory_order_release)") !=
                 std::string::npos &&
-            unhookElse.find("g_oReflex2_slPCLSetMarker.store(nullptr, std::memory_order_release)") !=
-                std::string::npos &&
-            unhookElse.find("g_oReflex2_slReflexSetMarker.store(nullptr, std::memory_order_release)") !=
-                std::string::npos &&
+            unhookElse.find("g_oReflex2_slPCLSetMarker.store(nullptr") == std::string::npos &&
+            unhookElse.find("g_oReflex2_slReflexSetMarker.store(nullptr") == std::string::npos &&
             unhookElse.find("Reflex2Bridge::SetStreamlineContext(false, false)") != std::string::npos,
-        "unhookInterposer guards tag/feature detaches and resets flags/atomics inside commit-success else branch");
+        "unhookInterposer guards tag/feature detaches, resets flags in else branch, and preserves marker trampolines");
     Check(!setConstants.empty() &&
               setConstants.find("State::Instance().activeFgInput == FGInput::NvngxFG ||") != std::string::npos &&
               setConstants.find("renderApi != sl::RenderAPI::eD3D11 && renderApi != sl::RenderAPI::eVulkan") !=
@@ -315,10 +318,38 @@ int main()
               evalFeature.find("renderApi != sl::RenderAPI::eD3D11 && renderApi != sl::RenderAPI::eVulkan && "
                                "Reflex2Bridge::IsD3D12Ready()") != std::string::npos,
           "hkslEvaluateFeature guards Reflex2Bridge::OnStreamlineEvaluate against D3D11/Vulkan");
+    Check(!loadMarkerFn.empty() &&
+              loadMarkerFn.find("std::atomic_ref<PFnSlPCLSetMarkerReflex2>(slot).load(std::memory_order_acquire)") !=
+                  std::string::npos &&
+              !storeMarkerFn.empty() &&
+              storeMarkerFn.find("std::atomic_ref<PFnSlPCLSetMarkerReflex2>") != std::string::npos &&
+              storeMarkerFn.find("compare_exchange_strong") != std::string::npos &&
+              storeMarkerFn.find("expected == candidate") != std::string::npos &&
+              storeMarkerFn.find("loggedConflict.exchange(true, std::memory_order_acq_rel)") != std::string::npos &&
+              storeMarkerFn.find("LOG_WARN(") != std::string::npos,
+          "loadMarkerTarget/tryStoreMarkerTarget use atomic_ref CAS and warn once on conflict");
+    Check(!reflexGetPlugin.empty() && reflexGetPlugin.find("rawFn == nullptr") != std::string::npos &&
+              reflexGetPlugin.find("rawFn == reinterpret_cast<void*>(&hkslReflexSetMarker)") != std::string::npos &&
+              reflexGetPlugin.find("tryStoreMarkerTarget(o_slReflexSetMarker") != std::string::npos &&
+              reflexGetPlugin.find("return rawFn;") != std::string::npos && !pclGetPlugin.empty() &&
+              pclGetPlugin.find("rawFn == nullptr") != std::string::npos &&
+              pclGetPlugin.find("rawFn == reinterpret_cast<void*>(&hkslPCLSetMarker)") != std::string::npos &&
+              pclGetPlugin.find("tryStoreMarkerTarget(o_slPCLSetMarker") != std::string::npos &&
+              pclGetPlugin.find("return rawFn;") != std::string::npos,
+          "plugin marker hooks guard null/self pointers, use CAS updates, and leave conflicts unwrapped");
     Check(!reflexSetMarker.empty() &&
-              reflexSetMarker.find("return o_slReflexSetMarker ? o_slReflexSetMarker(marker, *newFramePointer) : "
-                                   "sl::Result::eOk;") != std::string::npos,
-          "hkslReflexSetMarker null-checks o_slReflexSetMarker in FixSlSimulationMarkers path");
+              reflexSetMarker.find("const auto orig = loadMarkerTarget(o_slReflexSetMarker);") != std::string::npos &&
+              reflexSetMarker.find("return orig ? orig(marker, *newFramePointer) : sl::Result::eOk;") !=
+                  std::string::npos &&
+              reflexSetMarker.find("return orig ? orig(marker, frame) : sl::Result::eOk;") != std::string::npos,
+          "hkslReflexSetMarker atomically loads and null-checks o_slReflexSetMarker in all call paths");
+    Check(!pclSetMarker.empty() &&
+              pclSetMarker.find("const auto orig = loadMarkerTarget(o_slPCLSetMarker);") != std::string::npos &&
+              pclSetMarker.find("return orig ? orig(marker, *newFramePointer) : sl::Result::eOk;") !=
+                  std::string::npos &&
+              pclSetMarker.find("return orig ? orig(marker, frame) : sl::Result::eOk;") != std::string::npos &&
+              pclSetMarker.find("o_slPCLSetMarker(") == std::string::npos,
+          "hkslPCLSetMarker atomically loads and null-checks o_slPCLSetMarker in all call paths");
 
     Check(bridge.find("g_engineInitialized") != std::string::npos &&
               FunctionBody(bridge, "bool IsD3D12Ready()").find("g_engineInitialized.load") != std::string::npos,
