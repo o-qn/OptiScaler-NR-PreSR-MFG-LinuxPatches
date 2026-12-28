@@ -57,6 +57,7 @@ reflex2::FrameWarpEngine& engine()
 std::atomic<bool> g_ngxShuttingDown { false };
 std::atomic<uint32_t> g_ngxShutdownDepth { 0 };
 std::atomic<uint32_t> g_inFlightEngineCalls { 0 };
+std::atomic<bool> g_engineInitialized { false };
 std::atomic<bool> g_initAttempted { false };
 std::atomic<bool> g_waitingForNgx { false };
 std::atomic<ID3D12Device*> g_initializedDevice { nullptr };
@@ -155,7 +156,6 @@ bool g_loggedFirstUpscaler = false;
 bool g_loggedFirstReflexMarker = false;
 std::atomic<bool> g_sawUpscalerInputs { false };
 std::atomic<bool> g_usingDx11Bridge { false };
-std::atomic<bool> g_engineInitialized { false };
 std::atomic<int> g_frameWarpEnabledState { -1 }; // -1 = unchecked, 0 = off, 1 = on
 std::atomic<bool> g_hostFgActive { false };
 std::atomic<bool> g_slV2D3D12Seen { false };
