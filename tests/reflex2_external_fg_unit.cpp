@@ -20,7 +20,8 @@
 //      GetContentRegionAvail-based toggle/slider widths.
 // 4. input_system_raw.cpp:
 //    - hkRegisterRawInputDevices and EnsureReflex2LiveMouseTakeover gated on Reflex2Bridge::IsD3D12Ready().
-//    - hkGetRawInputBuffer restores registration before returning on result == 0.
+//    - hkGetRawInputBuffer returns early on empty polls and latches/restores only when result > 0 carries
+//      RIM_TYPEMOUSE packets (for both takeover and observe-only registrations).
 //
 // Run from repository root:
 //   g++ -std=c++20 -Wall -Wextra -Werror -o /tmp/reflex2_external_fg_unit tests/reflex2_external_fg_unit.cpp
@@ -190,10 +191,17 @@ int main()
     Check(!ensureTakeover.empty() && ensureTakeover.find("Reflex2Bridge::IsD3D12Ready()") != std::string::npos,
           "EnsureReflex2LiveMouseTakeover gated on Reflex2Bridge::IsD3D12Ready()");
     const auto restorePos = getBuf.find("RestoreReflex2OriginalMouseRegistration()");
-    const auto zeroReturnPos = getBuf.find("if (result == 0)");
-    Check(!getBuf.empty() && restorePos != std::string::npos && zeroReturnPos != std::string::npos &&
-              restorePos < zeroReturnPos,
-          "hkGetRawInputBuffer restores original mouse registration before result == 0 return");
+    const auto zeroReturnPos = getBuf.find("result == 0)");
+    const auto mousePacketPos = getBuf.find("sawMousePacket = true;");
+    const auto latchPos = getBuf.find("g_reflex2UsesBufferedInput.exchange(true");
+    Check(!getBuf.empty() && zeroReturnPos != std::string::npos && mousePacketPos != std::string::npos &&
+              latchPos != std::string::npos && restorePos != std::string::npos && zeroReturnPos < latchPos &&
+              mousePacketPos < latchPos && latchPos < restorePos &&
+              getBuf.find("if (current->header.dwType == RIM_TYPEMOUSE)") != std::string::npos &&
+              getBuf.find("if (sawMousePacket)") != std::string::npos &&
+              getBuf.find("g_reflex2ObserveOnly.load(std::memory_order_acquire)") != std::string::npos,
+          "hkGetRawInputBuffer latches buffered input and restores registration (takeover + observe-only) only "
+          "after a non-empty poll containing RIM_TYPEMOUSE packets");
 
     // 5. PR #71 round-2 review checks (NGX shutdown, leaked singleton, tag init guard, MIT license)
     const std::string shutdownDx12 = FunctionBody(ngxDx12, "static NVSDK_NGX_Result ShutdownDx12(");
