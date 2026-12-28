@@ -13,6 +13,12 @@ bool DepthTransfer_Dx11::CreateBufferResource(ID3D11Device* InDevice, ID3D11Reso
     return CreateBufferResourceCommon(InDevice, InResource, OutResource,
                                       [UseNTHandle](D3D11_TEXTURE2D_DESC& desc)
                                       {
+                                          desc.MipLevels = 1;
+                                          desc.ArraySize = 1;
+                                          desc.SampleDesc.Count = 1;
+                                          desc.SampleDesc.Quality = 0;
+                                          desc.Usage = D3D11_USAGE_DEFAULT;
+                                          desc.CPUAccessFlags = 0;
                                           desc.Format = DXGI_FORMAT_R32_FLOAT;
                                           desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                                           desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
