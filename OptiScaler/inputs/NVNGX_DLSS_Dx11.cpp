@@ -323,6 +323,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Init_with_ProjectID(
 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
 {
+    Reflex2Bridge::ScopedDx11NgxShutdown reflex2Dx11ShutdownGuard {};
     shutdown = true;
 
     State::Instance().currentFeature = nullptr;
@@ -351,6 +352,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown1(ID3D11Device* InDevice)
 {
+    Reflex2Bridge::ScopedDx11NgxShutdown reflex2Dx11ShutdownGuard {};
     shutdown = true;
     State::Instance().currentFeature = nullptr;
     Dx11Contexts.clear();

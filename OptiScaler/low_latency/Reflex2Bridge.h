@@ -27,6 +27,7 @@ namespace Reflex2Bridge
 bool IsRuntimeAvailable();
 void RefreshRuntimeAvailability();
 bool IsD3D12Ready();
+bool IsUsingDx11Bridge();
 void SetStreamlineContext(bool slV2D3D12Seen, bool hooksAttached);
 void SetFrameWarpEnabledHint(bool enabled);
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId);
@@ -66,6 +67,26 @@ struct ScopedNgxShutdown
     ~ScopedNgxShutdown() { EndNgxShutdown(); }
     ScopedNgxShutdown(const ScopedNgxShutdown&) = delete;
     ScopedNgxShutdown& operator=(const ScopedNgxShutdown&) = delete;
+};
+
+struct ScopedDx11NgxShutdown
+{
+    bool active = false;
+    ScopedDx11NgxShutdown()
+    {
+        if (IsUsingDx11Bridge())
+        {
+            active = true;
+            BeginNgxShutdown();
+        }
+    }
+    ~ScopedDx11NgxShutdown()
+    {
+        if (active)
+            EndNgxShutdown();
+    }
+    ScopedDx11NgxShutdown(const ScopedDx11NgxShutdown&) = delete;
+    ScopedDx11NgxShutdown& operator=(const ScopedDx11NgxShutdown&) = delete;
 };
 
 } // namespace Reflex2Bridge
