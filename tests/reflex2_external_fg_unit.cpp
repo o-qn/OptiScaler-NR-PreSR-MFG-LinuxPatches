@@ -97,7 +97,11 @@ int main()
     const std::string rawIn = ReadSource(root / "OptiScaler" / "menu" / "input" / "input_system_raw.cpp");
     const std::string ngxDx12 = ReadSource(root / "OptiScaler" / "inputs" / "NVNGX_DLSS_Dx12.cpp");
     const std::string pkgPs1 = ReadSource(root / "package_release.ps1");
-    Check(!slHooks.empty() && !bridge.empty() && !rawIn.empty() && !ngxDx12.empty() && !pkgPs1.empty(),
+    const std::string configH = ReadSource(root / "OptiScaler" / "Config.h");
+    const std::string configCpp = ReadSource(root / "OptiScaler" / "Config.cpp");
+    const std::string menuCommon = ReadSource(root / "OptiScaler" / "menu" / "menu_common.cpp");
+    Check(!slHooks.empty() && !bridge.empty() && !rawIn.empty() && !ngxDx12.empty() && !pkgPs1.empty() &&
+              !configH.empty() && !configCpp.empty() && !menuCommon.empty(),
           "source files loaded");
 
     // 2. Streamline_Hooks.cpp checks
@@ -378,7 +382,7 @@ int main()
           "RenderMenu exposes restart, no-depth, no-marker, calibrating, and External-note strings");
 
     const std::string onBeforePresentDx11 = FunctionBody(bridge, "void OnBeforePresentDx11(");
-    auto overlayReturnsCleanly = [](const std::string& body)
+    auto overlayPausesDrawAheadSafely = [](const std::string& body)
     {
         const auto pos = body.find("if (MenuOverlayBase::IsVisible())");
         if (pos == std::string::npos)
@@ -387,11 +391,43 @@ int main()
         if (retPos == std::string::npos)
             return false;
         const std::string block = body.substr(pos, retPos - pos);
-        return block.find("engine().onBeforePresent(") == std::string::npos;
+        return block.find("engine().onBeforePresent(") == std::string::npos &&
+               block.find("g_engineInitialized.load(") != std::string::npos &&
+               block.find("ScopedEngineCall guard {};") != std::string::npos &&
+               block.find("engine().pauseDrawAhead();") != std::string::npos;
     };
-    Check(!onBeforePresent.empty() && overlayReturnsCleanly(onBeforePresent) && !onBeforePresentDx11.empty() &&
-              overlayReturnsCleanly(onBeforePresentDx11),
-          "OnBeforePresent and OnBeforePresentDx11 return cleanly when MenuOverlayBase is visible");
+    Check(!onBeforePresent.empty() && overlayPausesDrawAheadSafely(onBeforePresent) && !onBeforePresentDx11.empty() &&
+              overlayPausesDrawAheadSafely(onBeforePresentDx11),
+          "OnBeforePresent and OnBeforePresentDx11 call pauseDrawAhead safely and return when overlay is visible");
+
+    // 7. PR B5 UX & telemetry checks
+    const std::string resetHookFn = FunctionBody(rawIn, "void ResetReflex2MouseHook()");
+    const std::string getPathFn = FunctionBody(rawIn, "Reflex2MousePath GetReflex2MousePath()");
+    const std::string getInputLabel = FunctionBody(bridge, "const char* GetInputPathLabel(");
+    Check(!resetHookFn.empty() && resetHookFn.find("g_reflex2UsesBufferedInput.store(false") != std::string::npos &&
+              resetHookFn.find("RestoreReflex2OriginalMouseRegistration();") != std::string::npos &&
+              !getPathFn.empty() && getPathFn.find("Reflex2MousePath::Buffered") != std::string::npos &&
+              getPathFn.find("Reflex2MousePath::LiveTakeover") != std::string::npos &&
+              getPathFn.find("Reflex2MousePath::ObserveOnly") != std::string::npos,
+          "input_system_raw exposes GetReflex2MousePath and ResetReflex2MouseHook clearing buffered latch");
+    Check(!getInputLabel.empty() && getInputLabel.find("\"Live\"") != std::string::npos &&
+              getInputLabel.find("\"Observe\"") != std::string::npos &&
+              getInputLabel.find("\"Buffered\"") != std::string::npos &&
+              getInputLabel.find("\"DirectInput\"") != std::string::npos &&
+              getInputLabel.find("\"Paused\"") != std::string::npos &&
+              renderMenu.find("\"Input path: %s\"") != std::string::npos &&
+              renderMenu.find("ImGui::SmallButton(\"Reset Mouse Hook\")") != std::string::npos &&
+              renderMenu.find("OptiInput::ResetReflex2MouseHook();") != std::string::npos,
+          "RenderMenu displays live input path status and Reset Mouse Hook button");
+    Check(configH.find("CustomOptional<bool> Reflex2ShowOverlayTelemetry { false };") != std::string::npos &&
+              configCpp.find("readBool(\"Reflex2\", \"ShowOverlayTelemetry\")") != std::string::npos &&
+              configCpp.find("ini.SetValue(\"Reflex2\", \"ShowOverlayTelemetry\"") != std::string::npos &&
+              configCpp.find("Reflex2Bridge::SetFrameWarpEnabledHint(Reflex2FrameWarp.value_or_default());") !=
+                  std::string::npos,
+          "Config adds opt-in Reflex2ShowOverlayTelemetry (default false) and syncs enabled hint on Reload");
+    Check(menuCommon.find("config->Reflex2ShowOverlayTelemetry.value_or_default()") != std::string::npos &&
+              menuCommon.find("Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason)") != std::string::npos,
+          "menu_common FPS overlay gates compact Reflex 2 telemetry line behind Reflex2ShowOverlayTelemetry");
 
     if (g_failures == 0)
         std::puts("All Reflex 2 External FG / review unit tests passed.");

@@ -919,6 +919,7 @@ class Config
     CustomOptional<float> Reflex2ManualSensYaw { 0.06f };
     CustomOptional<float> Reflex2ManualSensPitch { 0.06f };
     CustomOptional<bool> Reflex2InvertY { false };
+    CustomOptional<bool> Reflex2ShowOverlayTelemetry { false };
 
     // Inputs
     CustomOptional<bool> EnableDlssInputs { true };

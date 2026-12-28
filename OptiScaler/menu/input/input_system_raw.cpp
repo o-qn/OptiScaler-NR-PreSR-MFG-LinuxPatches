@@ -645,6 +645,24 @@ void RestoreReflex2OriginalMouseRegistration()
     }
 }
 
+Reflex2MousePath GetReflex2MousePath()
+{
+    if (g_reflex2UsesBufferedInput.load(std::memory_order_acquire))
+        return Reflex2MousePath::Buffered;
+    if (g_reflex2MouseTaken.load(std::memory_order_acquire))
+        return Reflex2MousePath::LiveTakeover;
+    if (g_reflex2ObserveOnly.load(std::memory_order_acquire))
+        return Reflex2MousePath::ObserveOnly;
+    return Reflex2MousePath::Inactive;
+}
+
+void ResetReflex2MouseHook()
+{
+    g_reflex2UsesBufferedInput.store(false, std::memory_order_release);
+    RestoreReflex2OriginalMouseRegistration();
+    LOG_INFO("Reflex2: mouse hook reset requested (buffered-input latch cleared)");
+}
+
 void EnsureReflex2ObserveMouseFallback()
 {
     if (!Config::Instance()->Reflex2FrameWarp.value_or_default() || !Reflex2Bridge::IsD3D12Ready() ||

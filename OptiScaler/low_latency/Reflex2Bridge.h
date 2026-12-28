@@ -55,6 +55,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
 void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, uint32_t frameId);
 void SetHostFrameGenActive(bool active);
 void RetryInit();
+const char* GetInputPathLabel(reflex2::WarpPauseReason pausedReason = reflex2::WarpPauseReason::None);
 void RenderMenu(Config* config, float menuResScale);
 reflex2::WarpStatus GetStatus();
 void BeginNgxShutdown();

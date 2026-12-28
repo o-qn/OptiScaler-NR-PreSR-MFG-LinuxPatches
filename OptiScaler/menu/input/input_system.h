@@ -230,8 +230,18 @@ bool ShouldBlockVirtualKey(int vk);
 bool IsExternalVirtualMouseAuthoritative();
 InputAcquisitionMode GetInputAcquisitionMode();
 
+enum class Reflex2MousePath : std::uint8_t
+{
+    Inactive = 0,
+    LiveTakeover = 1,
+    ObserveOnly = 2,
+    Buffered = 3,
+};
+
 void EnsureReflex2LiveMouseTakeover();
 void EnsureReflex2ObserveMouseFallback();
 void RestoreReflex2OriginalMouseRegistration();
+Reflex2MousePath GetReflex2MousePath();
+void ResetReflex2MouseHook();
 
 } // namespace OptiInput
