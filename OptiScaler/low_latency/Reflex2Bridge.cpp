@@ -52,7 +52,7 @@ reflex2::FrameWarpEngine& engine()
     return *instance;
 }
 std::atomic<bool> g_ngxShuttingDown { false };
-bool g_initAttempted = false;
+std::atomic<bool> g_initAttempted { false };
 std::atomic<bool> g_waitingForNgx { false };
 bool g_loggedWaitingForNgx = false;
 bool g_loggedFirstWarp = false;
@@ -391,8 +391,8 @@ void RefreshRuntimeAvailability()
     if (found)
     {
         std::scoped_lock lock(g_bridgeMutex);
-        if (g_initAttempted && !engine().isInitialized())
-            g_initAttempted = false;
+        if (g_initAttempted.load(std::memory_order_acquire) && !engine().isInitialized())
+            g_initAttempted.store(false, std::memory_order_release);
     }
 }
 
@@ -1006,22 +1006,12 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         return;
     }
 
-    if (MenuOverlayBase::IsVisible())
-    {
-        if (g_engineInitialized.load(std::memory_order_acquire))
-        {
-            syncConfigToEngine();
-            engine().onBeforePresent(cq, nullptr, frameId);
-        }
-        return;
-    }
-
     syncConfigToEngine();
 
     std::unique_lock lock(g_bridgeMutex);
     if (g_ngxShuttingDown.load(std::memory_order_acquire))
         return;
-    if (!g_initAttempted)
+    if (!g_initAttempted.load(std::memory_order_acquire))
     {
         if (!NVNGXProxy::IsDx12Inited())
         {
@@ -1052,7 +1042,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         }
 
         g_waitingForNgx.store(false, std::memory_order_release);
-        g_initAttempted = true;
+        g_initAttempted.store(true, std::memory_order_release);
         ID3D12Device* device = nullptr;
         if (SUCCEEDED(cq->GetDevice(IID_PPV_ARGS(&device))) && device)
         {
@@ -1061,6 +1051,13 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         }
     }
     lock.unlock();
+
+    if (MenuOverlayBase::IsVisible())
+    {
+        if (g_engineInitialized.load(std::memory_order_acquire))
+            engine().onBeforePresent(cq, nullptr, frameId);
+        return;
+    }
 
     if (g_engineInitialized.load(std::memory_order_acquire))
     {
@@ -1104,22 +1101,12 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
         return;
     }
 
-    if (MenuOverlayBase::IsVisible())
-    {
-        if (g_engineInitialized.load(std::memory_order_acquire))
-        {
-            syncConfigToEngine();
-            engine().onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
-        }
-        return;
-    }
-
     syncConfigToEngine();
 
     std::unique_lock lock(g_bridgeMutex);
     if (g_ngxShuttingDown.load(std::memory_order_acquire))
         return;
-    if (!g_initAttempted)
+    if (!g_initAttempted.load(std::memory_order_acquire))
     {
         if (!g_sawUpscalerInputs.load(std::memory_order_acquire))
             return;
@@ -1138,11 +1125,18 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
         }
 
         g_waitingForNgx.store(false, std::memory_order_release);
-        g_initAttempted = true;
+        g_initAttempted.store(true, std::memory_order_release);
         g_usingDx11Bridge.store(true, std::memory_order_release);
         initEngineOnDx12DeviceLocked(dx12Device);
     }
     lock.unlock();
+
+    if (MenuOverlayBase::IsVisible())
+    {
+        if (g_engineInitialized.load(std::memory_order_acquire))
+            engine().onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
+        return;
+    }
 
     if (!g_engineInitialized.load(std::memory_order_acquire))
         return;
@@ -1181,7 +1175,7 @@ void RetryInit()
     engine().shutdown();
     Reflex2Dx11Bridge::Shutdown();
     g_usingDx11Bridge.store(false, std::memory_order_release);
-    g_initAttempted = false;
+    g_initAttempted.store(false, std::memory_order_release);
     g_waitingForNgx.store(false, std::memory_order_release);
     g_loggedWaitingForNgx = false;
     g_loggedFirstWarp = false;
@@ -1212,8 +1206,9 @@ void RenderMenu(Config* config, float menuResScale)
         const bool slV2D3D12Seen = g_slV2D3D12Seen.load(std::memory_order_acquire);
         const bool slHooksAttached = g_slHooksAttached.load(std::memory_order_acquire);
         const bool sawUpscalerInputs = g_sawUpscalerInputs.load(std::memory_order_acquire);
-        const auto st =
-            g_engineInitialized.load(std::memory_order_acquire) ? engine().status() : reflex2::WarpStatus {};
+        const bool engineInit = g_engineInitialized.load(std::memory_order_acquire);
+        const bool initAttempted = g_initAttempted.load(std::memory_order_acquire);
+        const auto st = (engineInit || initAttempted) ? engine().status() : reflex2::WarpStatus {};
         const auto drawAmber = [&](const char* fmt, ...)
         {
             const auto textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -1273,6 +1268,10 @@ void RenderMenu(Config* config, float menuResScale)
         else if (waitingForNgx)
         {
             drawAmber("Waiting for NGX D3D12 session...");
+        }
+        else if (!engineInit && !initAttempted)
+        {
+            drawAmber("Waiting for Present...");
         }
         else if (!st.ngxReady)
         {
@@ -1601,7 +1600,7 @@ void Shutdown()
     g_ngxEvaluateFeature = nullptr;
     g_ngxReleaseFeature = nullptr;
     g_usingDx11Bridge.store(false, std::memory_order_release);
-    g_initAttempted = false;
+    g_initAttempted.store(false, std::memory_order_release);
     g_waitingForNgx.store(false, std::memory_order_release);
     g_loggedWaitingForNgx = false;
     g_loggedFirstWarp = false;
