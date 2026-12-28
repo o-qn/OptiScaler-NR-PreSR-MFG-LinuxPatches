@@ -1055,11 +1055,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     lock.unlock();
 
     if (MenuOverlayBase::IsVisible())
-    {
-        if (g_engineInitialized.load(std::memory_order_acquire))
-            engine().onBeforePresent(cq, nullptr, frameId);
         return;
-    }
 
     if (g_engineInitialized.load(std::memory_order_acquire))
     {
@@ -1134,11 +1130,7 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
     lock.unlock();
 
     if (MenuOverlayBase::IsVisible())
-    {
-        if (g_engineInitialized.load(std::memory_order_acquire))
-            engine().onBeforePresent(WithDx12::GetD3D12CommandQueue(), nullptr, frameId);
         return;
-    }
 
     if (!g_engineInitialized.load(std::memory_order_acquire))
         return;

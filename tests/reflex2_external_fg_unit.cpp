@@ -1,4 +1,4 @@
-#include "../OptiScaler/low_latency/Reflex2ExternalPolicy.h"
+﻿#include "../OptiScaler/low_latency/Reflex2ExternalPolicy.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -222,6 +222,7 @@ int main()
 
     // 6. Round-3 review checks (markers, non-External hook attachment, D3D11/VK guards,
     //    lock-free init, stats outside if(warped), restart/no-depth/no-marker/calibrating menu strings)
+    const std::string hkslInit = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslInit(");
     const std::string hookInterposer = FunctionBody(slHooks, "void StreamlineHooks::hookInterposer(");
     const std::string getFeatureFn = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslGetFeatureFunction(");
     const std::string wrapMarker = FunctionBody(slHooks, "void wrapReflex2MarkerFunction(");
@@ -230,10 +231,22 @@ int main()
     const std::string unhookInterposer = FunctionBody(slHooks, "void StreamlineHooks::unhookInterposer()");
     const std::string setConstants = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslSetConstants(");
 
+    Check(!hkslInit.empty() &&
+              hkslInit.find("const bool isD3D12Compat = renderApi != sl::RenderAPI::eD3D11 && renderApi != "
+                            "sl::RenderAPI::eVulkan;") != std::string::npos &&
+              hkslInit.find("isD3D12Compat && g_reflex2NonExternalHooksAttached.load(std::memory_order_acquire)") !=
+                  std::string::npos,
+          "hkslInit gates hooksAttached on isD3D12Compat");
     Check(!hookInterposer.empty() && hookInterposer.find("reflex2RuntimePresent") != std::string::npos &&
               hookInterposer.find("Reflex2Bridge::SetStreamlineContext(true, reflex2Attached)") != std::string::npos &&
-              hookInterposer.find("attachFeatureMeta || reflex2RuntimePresent") != std::string::npos,
-          "hookInterposer attaches Reflex 2 tag/constants/getFeatureFunction hooks when runtime is present");
+              hookInterposer.find("attachTagHooks") != std::string::npos &&
+              hookInterposer.find("attachGetFeatureFn = attachFeatureMeta || reflex2RuntimePresent") !=
+                  std::string::npos &&
+              hookInterposer.find("attachTagHooks && attachGetFeatureFn") != std::string::npos &&
+              hookInterposer.find("g_slGetFeatureFunctionAttached.store(slGetFeatureFunctionAttached") !=
+                  std::string::npos,
+          "hookInterposer attaches Reflex 2 hooks when runtime is present and gates reflex2Attached on "
+          "attachTagHooks && attachGetFeatureFn");
     Check(!getFeatureFn.empty() &&
               getFeatureFn.find("if (hijackDlssg && !State::Instance().externalFrameGeneration") != std::string::npos &&
               getFeatureFn.find("if (hijackDlssg && feature == sl::kFeatureDLSS_G") != std::string::npos,
@@ -247,10 +260,15 @@ int main()
               pclGetPlugin.find("Reflex2Bridge::IsRuntimeAvailable()") != std::string::npos,
           "hkreflex_slGetPluginFunction separates o_slReflexSetMarker and both plugin hooks check runtime");
     Check(!unhookInterposer.empty() &&
+              unhookInterposer.find("o_slGetFeatureFunction && "
+                                    "g_slGetFeatureFunctionAttached.load(std::memory_order_acquire)") !=
+                  std::string::npos &&
               unhookInterposer.find("DetourDetach(&(PVOID&) o_slGetFeatureFunction, hkslGetFeatureFunction)") !=
                   std::string::npos &&
+              unhookInterposer.find("g_slGetFeatureFunctionAttached.store(false, std::memory_order_release)") !=
+                  std::string::npos &&
               unhookInterposer.find("Reflex2Bridge::SetStreamlineContext(false, false)") != std::string::npos,
-          "unhookInterposer detaches o_slGetFeatureFunction and resets Streamline context");
+          "unhookInterposer guards o_slGetFeatureFunction detach and resets Streamline context");
     Check(!setConstants.empty() &&
               setConstants.find("State::Instance().activeFgInput == FGInput::NvngxFG ||") != std::string::npos &&
               setConstants.find("renderApi != sl::RenderAPI::eD3D11 && renderApi != sl::RenderAPI::eVulkan") !=
@@ -274,6 +292,22 @@ int main()
               renderMenu.find("Note: Only '1x HUD-less (Suppress FG)' is unavailable in External FG mode.") !=
                   std::string::npos,
           "RenderMenu exposes restart, no-depth, no-marker, calibrating, and External-note strings");
+
+    const std::string onBeforePresentDx11 = FunctionBody(bridge, "void OnBeforePresentDx11(");
+    auto overlayReturnsCleanly = [](const std::string& body)
+    {
+        const auto pos = body.find("if (MenuOverlayBase::IsVisible())");
+        if (pos == std::string::npos)
+            return false;
+        const auto retPos = body.find("return;", pos);
+        if (retPos == std::string::npos)
+            return false;
+        const std::string block = body.substr(pos, retPos - pos);
+        return block.find("engine().onBeforePresent(") == std::string::npos;
+    };
+    Check(!onBeforePresent.empty() && overlayReturnsCleanly(onBeforePresent) && !onBeforePresentDx11.empty() &&
+              overlayReturnsCleanly(onBeforePresentDx11),
+          "OnBeforePresent and OnBeforePresentDx11 return cleanly when MenuOverlayBase is visible");
 
     if (g_failures == 0)
         std::puts("All Reflex 2 External FG / review unit tests passed.");
