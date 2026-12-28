@@ -230,6 +230,8 @@ int main()
     const std::string pclGetPlugin = FunctionBody(slHooks, "void* StreamlineHooks::hkpcl_slGetPluginFunction(");
     const std::string unhookInterposer = FunctionBody(slHooks, "void StreamlineHooks::unhookInterposer()");
     const std::string setConstants = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslSetConstants(");
+    const std::string evalFeature = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslEvaluateFeature(");
+    const std::string reflexSetMarker = FunctionBody(slHooks, "sl::Result StreamlineHooks::hkslReflexSetMarker(");
 
     Check(!hkslInit.empty() &&
               hkslInit.find("const bool isD3D12Compat = renderApi != sl::RenderAPI::eD3D11 && renderApi != "
@@ -243,37 +245,80 @@ int main()
               hookInterposer.find("attachGetFeatureFn = attachFeatureMeta || reflex2RuntimePresent") !=
                   std::string::npos &&
               hookInterposer.find("attachTagHooks && attachGetFeatureFn") != std::string::npos &&
-              hookInterposer.find("g_slGetFeatureFunctionAttached.store(slGetFeatureFunctionAttached") !=
-                  std::string::npos,
-          "hookInterposer attaches Reflex 2 hooks when runtime is present and gates reflex2Attached on "
-          "attachTagHooks && attachGetFeatureFn");
+              hookInterposer.find("attachedSetTag = DetourAttach(&(PVOID&) o_slSetTag, hkslSetTag) == NO_ERROR") !=
+                  std::string::npos &&
+              hookInterposer.find("attachedSetTagForFrame =") != std::string::npos &&
+              hookInterposer.find("DetourAttach(&(PVOID&) o_slSetTagForFrame, hkslSetTagForFrame) == NO_ERROR") !=
+                  std::string::npos &&
+              hookInterposer.find("attachedSetConstants = DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants) "
+                                  "== NO_ERROR") != std::string::npos &&
+              hookInterposer.find("g_slSetTagAttached.store(attachedSetTag") != std::string::npos &&
+              hookInterposer.find("g_slSetTagForFrameAttached.store(attachedSetTagForFrame") != std::string::npos &&
+              hookInterposer.find("g_slSetConstantsAttached.store(attachedSetConstants") != std::string::npos &&
+              hookInterposer.find("g_slGetFeatureFunctionAttached.store(attachedGetFeatureFn") != std::string::npos &&
+              hookInterposer.find("(attachedSetTag || attachedSetTagForFrame) && attachedSetConstants &&") !=
+                  std::string::npos &&
+              hookInterposer.find("attachedGetFeatureFn;") != std::string::npos,
+          "hookInterposer tracks DetourAttach flags and computes reflex2Attached from them");
     Check(!getFeatureFn.empty() &&
               getFeatureFn.find("if (hijackDlssg && !State::Instance().externalFrameGeneration") != std::string::npos &&
               getFeatureFn.find("if (hijackDlssg && feature == sl::kFeatureDLSS_G") != std::string::npos,
           "hkslGetFeatureFunction gates both DLSS-G hijack blocks on hijackDlssg");
     Check(!wrapMarker.empty() && wrapMarker.find("Reflex2FrameWarp.value_or_default()") == std::string::npos &&
               wrapMarker.find("StreamlineHooks::hkslPCLSetMarker") != std::string::npos &&
-              wrapMarker.find("StreamlineHooks::hkslReflexSetMarker") != std::string::npos,
-          "wrapReflex2MarkerFunction attaches on runtime availability and guards against double-wrap");
+              wrapMarker.find("StreamlineHooks::hkslReflexSetMarker") != std::string::npos &&
+              wrapMarker.find("compare_exchange_strong") != std::string::npos &&
+              wrapMarker.find("expected == candidate") != std::string::npos &&
+              slHooks.find("std::atomic<PFnSlPCLSetMarkerReflex2> g_oReflex2_slPCLSetMarker { nullptr };") !=
+                  std::string::npos &&
+              slHooks.find("std::atomic<PFnSlPCLSetMarkerReflex2> g_oReflex2_slReflexSetMarker { nullptr };") !=
+                  std::string::npos,
+          "wrapReflex2MarkerFunction uses atomic CAS and preserves existing target on conflict");
     Check(!reflexGetPlugin.empty() && reflexGetPlugin.find("o_slReflexSetMarker") != std::string::npos &&
               reflexGetPlugin.find("&hkslReflexSetMarker") != std::string::npos && !pclGetPlugin.empty() &&
               pclGetPlugin.find("Reflex2Bridge::IsRuntimeAvailable()") != std::string::npos,
           "hkreflex_slGetPluginFunction separates o_slReflexSetMarker and both plugin hooks check runtime");
-    Check(!unhookInterposer.empty() &&
-              unhookInterposer.find("o_slGetFeatureFunction && "
-                                    "g_slGetFeatureFunctionAttached.load(std::memory_order_acquire)") !=
-                  std::string::npos &&
-              unhookInterposer.find("DetourDetach(&(PVOID&) o_slGetFeatureFunction, hkslGetFeatureFunction)") !=
-                  std::string::npos &&
-              unhookInterposer.find("g_slGetFeatureFunctionAttached.store(false, std::memory_order_release)") !=
-                  std::string::npos &&
-              unhookInterposer.find("Reflex2Bridge::SetStreamlineContext(false, false)") != std::string::npos,
-          "unhookInterposer guards o_slGetFeatureFunction detach and resets Streamline context");
+    const auto unhookElsePos = unhookInterposer.find("else\n    {");
+    const std::string unhookElse =
+        unhookElsePos == std::string::npos ? std::string {} : unhookInterposer.substr(unhookElsePos);
+    Check(
+        !unhookInterposer.empty() && !unhookElse.empty() &&
+            unhookInterposer.find("o_slSetTag && g_slSetTagAttached.load(std::memory_order_acquire)") !=
+                std::string::npos &&
+            unhookInterposer.find("o_slSetTagForFrame && "
+                                  "g_slSetTagForFrameAttached.load(std::memory_order_acquire)") != std::string::npos &&
+            unhookInterposer.find("o_slSetConstants && "
+                                  "g_slSetConstantsAttached.load(std::memory_order_acquire)") != std::string::npos &&
+            unhookInterposer.find("o_slGetFeatureFunction && "
+                                  "g_slGetFeatureFunctionAttached.load(std::memory_order_acquire)") !=
+                std::string::npos &&
+            unhookInterposer.find("DetourDetach(&(PVOID&) o_slGetFeatureFunction, hkslGetFeatureFunction)") !=
+                std::string::npos &&
+            unhookElse.find("g_slSetTagAttached.store(false, std::memory_order_release)") != std::string::npos &&
+            unhookElse.find("g_slSetTagForFrameAttached.store(false, std::memory_order_release)") !=
+                std::string::npos &&
+            unhookElse.find("g_slSetConstantsAttached.store(false, std::memory_order_release)") != std::string::npos &&
+            unhookElse.find("g_slGetFeatureFunctionAttached.store(false, std::memory_order_release)") !=
+                std::string::npos &&
+            unhookElse.find("g_oReflex2_slPCLSetMarker.store(nullptr, std::memory_order_release)") !=
+                std::string::npos &&
+            unhookElse.find("g_oReflex2_slReflexSetMarker.store(nullptr, std::memory_order_release)") !=
+                std::string::npos &&
+            unhookElse.find("Reflex2Bridge::SetStreamlineContext(false, false)") != std::string::npos,
+        "unhookInterposer guards tag/feature detaches and resets flags/atomics inside commit-success else branch");
     Check(!setConstants.empty() &&
               setConstants.find("State::Instance().activeFgInput == FGInput::NvngxFG ||") != std::string::npos &&
               setConstants.find("renderApi != sl::RenderAPI::eD3D11 && renderApi != sl::RenderAPI::eVulkan") !=
                   std::string::npos,
           "hkslSetConstants gates slFGInputs and Reflex2Bridge against non-D3D12 / non-FG calls");
+    Check(!evalFeature.empty() &&
+              evalFeature.find("renderApi != sl::RenderAPI::eD3D11 && renderApi != sl::RenderAPI::eVulkan && "
+                               "Reflex2Bridge::IsD3D12Ready()") != std::string::npos,
+          "hkslEvaluateFeature guards Reflex2Bridge::OnStreamlineEvaluate against D3D11/Vulkan");
+    Check(!reflexSetMarker.empty() &&
+              reflexSetMarker.find("return o_slReflexSetMarker ? o_slReflexSetMarker(marker, *newFramePointer) : "
+                                   "sl::Result::eOk;") != std::string::npos,
+          "hkslReflexSetMarker null-checks o_slReflexSetMarker in FixSlSimulationMarkers path");
 
     Check(bridge.find("g_engineInitialized") != std::string::npos &&
               FunctionBody(bridge, "bool IsD3D12Ready()").find("g_engineInitialized.load") != std::string::npos,
