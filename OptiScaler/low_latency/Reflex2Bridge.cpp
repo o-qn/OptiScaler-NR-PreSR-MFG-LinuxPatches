@@ -161,6 +161,7 @@ std::atomic<bool> g_hostFgActive { false };
 std::atomic<bool> g_slV2D3D12Seen { false };
 std::atomic<bool> g_slHooksAttached { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
+std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
 
 bool isFrameWarpEnabledFast()
 {
@@ -566,6 +567,8 @@ void OnGameMouseRead()
 {
     if (!isFrameWarpEnabledFast())
         return;
+
+    g_lastDirectInputTickMs.store(GetTickCount64(), std::memory_order_release);
 
     ScopedEngineCall guard {};
     if (!guard)
@@ -1229,7 +1232,15 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     }
 
     if (MenuOverlayBase::IsVisible())
+    {
+        if (g_engineInitialized.load(std::memory_order_acquire))
+        {
+            ScopedEngineCall guard {};
+            if (guard)
+                engine().pauseDrawAhead();
+        }
         return;
+    }
 
     if (g_engineInitialized.load(std::memory_order_acquire))
     {
@@ -1345,7 +1356,15 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
     }
 
     if (MenuOverlayBase::IsVisible())
+    {
+        if (g_engineInitialized.load(std::memory_order_acquire))
+        {
+            ScopedEngineCall guard {};
+            if (guard)
+                engine().pauseDrawAhead();
+        }
         return;
+    }
 
     if (g_engineInitialized.load(std::memory_order_acquire))
     {
@@ -1377,6 +1396,30 @@ reflex2::WarpStatus GetStatus()
 {
     ScopedEngineCall guard {};
     return guard ? engine().status() : reflex2::WarpStatus {};
+}
+
+const char* GetInputPathLabel(reflex2::WarpPauseReason pausedReason)
+{
+    switch (OptiInput::GetReflex2MousePath())
+    {
+    case OptiInput::Reflex2MousePath::Buffered:
+        return "Buffered";
+    case OptiInput::Reflex2MousePath::LiveTakeover:
+        return "Live";
+    case OptiInput::Reflex2MousePath::ObserveOnly:
+        return "Observe";
+    case OptiInput::Reflex2MousePath::Inactive:
+        break;
+    }
+
+    const uint64_t lastDiMs = g_lastDirectInputTickMs.load(std::memory_order_acquire);
+    if (lastDiMs != 0 && (GetTickCount64() - lastDiMs) < 2000ull)
+        return "DirectInput";
+
+    if (pausedReason != reflex2::WarpPauseReason::None)
+        return "Paused";
+
+    return "Inactive";
 }
 
 void RetryInit()
@@ -1558,6 +1601,17 @@ void RenderMenu(Config* config, float menuResScale)
                                      static_cast<unsigned long long>(st.skippedFrames));
         }
 
+        if (runtimeAvailable)
+        {
+            const char* inputPathLabel = GetInputPathLabel(enabled ? st.pausedReason : reflex2::WarpPauseReason::None);
+            Reflex2StatusTextDisabledWrapped(menuScale, "Input path: %s", inputPathLabel);
+            if (ImGui::SmallButton("Reset Mouse Hook"))
+                OptiInput::ResetReflex2MouseHook();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Restores the original raw mouse registration and clears the buffered-input latch "
+                                  "so Reflex 2 can re-attach when gameplay resumes.");
+        }
+
         const bool disableEnableToggle = !runtimeAvailable && !enabled;
         ImGui::BeginDisabled(disableEnableToggle);
         if (checkboxWrapped("Enable Frame Warp", &enabled, toggleWidth, disableEnableToggle))
@@ -1737,6 +1791,13 @@ void RenderMenu(Config* config, float menuResScale)
                 ImGui::SetTooltip("Enable vertical pitch prediction for Draw Ahead (off by default to avoid bounce "
                                   "at pitch clamps).");
 
+            bool showTelemetry = config->Reflex2ShowOverlayTelemetry.value_or_default();
+            if (checkboxWrapped("Overlay Telemetry Line", &showTelemetry, toggleWidth, disableControls))
+                config->Reflex2ShowOverlayTelemetry = showTelemetry;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Show a compact Reflex 2 status, latency, warp/skip, and input-path line inside the "
+                                  "FPS overlay when Frame Warp is active.");
+
             ImGui::SetNextItemWidth(sliderWidth);
             if (float pivot = config->Reflex2ThirdPersonPivotMeters.value_or_default();
                 ImGui::SliderFloat("3rd-Person Pivot (Auto=0)", &pivot, 0.0f, 10.0f, "%.2f m"))
@@ -1847,6 +1908,7 @@ void Shutdown()
     g_loggedFirstReflexMarker = false;
     g_sawUpscalerInputs.store(false, std::memory_order_release);
     g_lastStreamlineMarkerTickMs.store(0, std::memory_order_release);
+    g_lastDirectInputTickMs.store(0, std::memory_order_release);
     g_mouseEvents.store(0, std::memory_order_relaxed);
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
     g_lastStatsLogTickMs = 0;

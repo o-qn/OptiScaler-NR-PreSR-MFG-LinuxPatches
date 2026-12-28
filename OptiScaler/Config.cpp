@@ -6,6 +6,7 @@
 
 #include "nvapi/fakenvapi.h"
 #include <hooks/Streamline_Hooks.h>
+#include <low_latency/Reflex2Bridge.h>
 #include <misc/IdentifyGpu.h>
 #include <misc/EarlyGpuArch.h>
 #include <framegen/dlssg/AmpereMfgSdli043.h>
@@ -1204,6 +1205,8 @@ bool Config::Reload(std::filesystem::path iniPath)
             Reflex2ManualSensYaw.set_from_config(readFloat("Reflex2", "ManualSensYaw"));
             Reflex2ManualSensPitch.set_from_config(readFloat("Reflex2", "ManualSensPitch"));
             Reflex2InvertY.set_from_config(readBool("Reflex2", "InvertY"));
+            Reflex2ShowOverlayTelemetry.set_from_config(readBool("Reflex2", "ShowOverlayTelemetry"));
+            Reflex2Bridge::SetFrameWarpEnabledHint(Reflex2FrameWarp.value_or_default());
         }
 
         // Inputs
@@ -2327,6 +2330,8 @@ bool Config::SaveIni(std::filesystem::path destination)
         ini.SetValue("Reflex2", "ManualSensPitch",
                      GetFloatValue(Instance()->Reflex2ManualSensPitch.value_for_config()).c_str());
         ini.SetValue("Reflex2", "InvertY", GetBoolValue(Instance()->Reflex2InvertY.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "ShowOverlayTelemetry",
+                     GetBoolValue(Instance()->Reflex2ShowOverlayTelemetry.value_for_config()).c_str());
     }
 
     // inputs
