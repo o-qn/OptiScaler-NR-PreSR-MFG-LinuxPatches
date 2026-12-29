@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -94,10 +95,12 @@ struct BridgeState
     ComPtr<ID3D11Fence> evalCopyFence11;
     ComPtr<ID3D12Fence> evalCopyFence12;
     UINT64 evalCopyFenceValue = 0;
+    UINT64 evalCopySignaledValue = 0;
 
     ComPtr<ID3D11Fence> evalDoneFence11;
     ComPtr<ID3D12Fence> evalDoneFence12;
     UINT64 evalDoneFenceValue = 0;
+    UINT64 evalDoneSignaledValue = 0;
 
     HANDLE evalFenceEvent = nullptr;
     ComPtr<ID3D12GraphicsCommandList> evalCmdList;
@@ -112,6 +115,7 @@ struct BridgeState
     ComPtr<ID3D12Resource> sharedColor12;
     SharedTexKey colorKey {};
     UINT64 presentFenceValue = 0;
+    UINT64 presentLastSignaledValue = 0;
     UINT64 presentCompletedRoundTrip = 0;
     HANDLE presentFenceEvent = nullptr;
 
@@ -124,16 +128,34 @@ struct BridgeState
 };
 
 BridgeState g_state;
+std::atomic<bool> g_permanentlyFailed { false };
 
 bool isSupportedSharedInputDesc(const D3D11_TEXTURE2D_DESC& desc)
 {
-    return desc.SampleDesc.Count == 1 && desc.MipLevels == 1 && desc.ArraySize == 1 &&
+    return desc.SampleDesc.Count == 1 && desc.MipLevels >= 1 && desc.ArraySize >= 1 &&
            desc.Usage == D3D11_USAGE_DEFAULT && desc.CPUAccessFlags == 0;
+}
+
+DXGI_FORMAT toSharedInputFormat(DXGI_FORMAT fmt, bool isDepth)
+{
+    if (!isDepth)
+        return fmt;
+
+    switch (fmt)
+    {
+    case DXGI_FORMAT_D32_FLOAT:
+        return DXGI_FORMAT_R32_TYPELESS;
+    case DXGI_FORMAT_D16_UNORM:
+        return DXGI_FORMAT_R16_TYPELESS;
+    default:
+        return fmt;
+    }
 }
 
 void resetRetryStateLocked()
 {
     g_state.permanentlyFailed = false;
+    g_permanentlyFailed.store(false, std::memory_order_release);
     g_state.needsReset = false;
     g_state.retryCount = 0;
     g_state.nextRetryTickMs = 0;
@@ -142,8 +164,9 @@ void resetRetryStateLocked()
 
 void recordPermanentFailureLocked(const char* context)
 {
-    LOG_ERROR("Reflex2Dx11: {} (permanent failure until Shutdown)", context);
+    LOG_ERROR("Reflex2Dx11: {} (permanent failure until Retry/Shutdown)", context);
     g_state.permanentlyFailed = true;
+    g_permanentlyFailed.store(true, std::memory_order_release);
     g_state.nextRetryTickMs = 0;
 }
 
@@ -155,9 +178,10 @@ void recordTransientFailureLocked(const char* context, FailureScope scope, bool 
     ++g_state.retryCount;
     if (g_state.retryCount >= kMaxRetries)
     {
-        LOG_ERROR("Reflex2Dx11: {} failed ({}/{}); pausing retries until Shutdown", context, g_state.retryCount,
+        LOG_ERROR("Reflex2Dx11: {} failed ({}/{}); pausing retries until Retry/Shutdown", context, g_state.retryCount,
                   kMaxRetries);
         g_state.permanentlyFailed = true;
+        g_permanentlyFailed.store(true, std::memory_order_release);
         g_state.nextRetryTickMs = 0;
         return;
     }
@@ -397,24 +421,32 @@ void releaseOrDetachLocked(bool drained)
     }
 
     g_state.evalCopyFenceValue = 0;
+    g_state.evalCopySignaledValue = 0;
     g_state.evalDoneFenceValue = 0;
+    g_state.evalDoneSignaledValue = 0;
     g_state.evalSeq = 0;
     g_state.presentFenceValue = 0;
+    g_state.presentLastSignaledValue = 0;
     g_state.presentCompletedRoundTrip = 0;
     g_state.loggedInitOk = false;
 }
 
 void shutdownLocked()
 {
-    const bool evalDrained =
-        waitFence12Locked(g_state.evalDoneFence12.Get(), g_state.evalFenceEvent, g_state.evalDoneFenceValue);
+    const bool evalCopyDrained =
+        waitFence11Locked(g_state.evalCopyFence11.Get(), g_state.evalFenceEvent, g_state.evalCopySignaledValue);
+    const bool evalDoneDrained =
+        evalCopyDrained &&
+        waitFence12Locked(g_state.evalDoneFence12.Get(), g_state.evalFenceEvent, g_state.evalDoneSignaledValue);
+    const UINT64 presentWaitValue = (std::max) (g_state.presentCompletedRoundTrip, g_state.presentLastSignaledValue);
     const bool presentDrained =
-        waitFence11Locked(g_state.presentFence11.Get(), g_state.presentFenceEvent, g_state.presentCompletedRoundTrip);
-    const bool drained = evalDrained && presentDrained;
+        waitFence11Locked(g_state.presentFence11.Get(), g_state.presentFenceEvent, presentWaitValue);
+    const bool drained = evalCopyDrained && evalDoneDrained && presentDrained;
     if (!drained)
     {
-        LOG_WARN("Reflex2Dx11: GPU drain timed out during shutdown (eval={}, present={}); detaching live refs",
-                 evalDrained, presentDrained);
+        LOG_WARN("Reflex2Dx11: GPU drain timed out during shutdown (evalCopy={}, evalDone={}, present={}); detaching "
+                 "live refs",
+                 evalCopyDrained, evalDoneDrained, presentDrained);
     }
     releaseOrDetachLocked(drained);
 }
@@ -589,6 +621,7 @@ bool ensureSharedInputTextureLocked(InputSlot& slot, ID3D11Texture2D* srcTex, co
     else
     {
         D3D11_TEXTURE2D_DESC desc = srcDesc;
+        desc.Format = toSharedInputFormat(srcDesc.Format, isDepth);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.SampleDesc.Count = 1;
@@ -601,8 +634,9 @@ bool ensureSharedInputTextureLocked(InputSlot& slot, ID3D11Texture2D* srcTex, co
         const HRESULT hr = g_state.dx11Device->CreateTexture2D(&desc, nullptr, &out11);
         if (FAILED(hr))
         {
-            LOG_ERROR("Reflex2Dx11: CreateTexture2D({}) failed ({}x{}, fmt={}): 0x{:08X}", label, desc.Width,
-                      desc.Height, static_cast<uint32_t>(desc.Format), static_cast<uint32_t>(hr));
+            LOG_ERROR("Reflex2Dx11: CreateTexture2D({}) failed ({}x{}, srcFmt={}, sharedFmt={}): 0x{:08X}", label,
+                      desc.Width, desc.Height, static_cast<uint32_t>(srcDesc.Format),
+                      static_cast<uint32_t>(desc.Format), static_cast<uint32_t>(hr));
             recordTransientFailureLocked("CreateTexture2D(input)", FailureScope::Eval, false);
             return false;
         }
@@ -633,7 +667,8 @@ bool ensureSharedColorTextureLocked(const D3D11_TEXTURE2D_DESC& srcDesc)
         return true;
     }
 
-    if (!waitFence11Locked(g_state.presentFence11.Get(), g_state.presentFenceEvent, g_state.presentCompletedRoundTrip))
+    const UINT64 presentWaitValue = (std::max) (g_state.presentCompletedRoundTrip, g_state.presentLastSignaledValue);
+    if (!waitFence11Locked(g_state.presentFence11.Get(), g_state.presentFenceEvent, presentWaitValue))
     {
         recordTransientFailureLocked("presentFence11 wait on color resize", FailureScope::Present, true);
         return false;
@@ -701,18 +736,11 @@ bool EnsureDx12(ID3D11Device* dx11Device, ID3D12Device*& outDx12Device, ID3D12Co
     if (!dx12Dev || !dx12Q)
         return false;
 
+    NVNGXProxy::ResetDx12IfDeviceChanged(dx12Dev);
     if (!NVNGXProxy::IsDx12Inited())
     {
-        auto& state = State::Instance();
-        if (state.NVNGX_ApplicationDataPath.empty())
-            state.NVNGX_ApplicationDataPath = Util::ExePath().parent_path().wstring();
-        if (state.NVNGX_Version == 0)
-            state.NVNGX_Version = static_cast<NVSDK_NGX_Version>(NVSDK_NGX_Version_API);
-        if (state.NVNGX_ApplicationId == 0 && state.NVNGX_ProjectId.empty())
-            state.NVNGX_ApplicationId = app_id_override;
-
         LOG_INFO("Reflex2Dx11: bootstrapping OptiScaler NGX D3D12 session on shared device");
-        NVNGXProxy::InitDx12(dx12Dev);
+        NVNGXProxy::BootstrapDx12(dx12Dev);
     }
 
     if (!NVNGXProxy::IsDx12Inited())
@@ -858,6 +886,7 @@ bool CopyUpscalerInputsToDx12(
         recordTransientFailureLocked("dx11Context->Signal(evalCopyFence11)", FailureScope::Eval, true);
         return false;
     }
+    g_state.evalCopySignaledValue = copyReady;
     g_state.dx11Context->Flush();
 
     if (!waitFence12Locked(g_state.evalDoneFence12.Get(), g_state.evalFenceEvent, cmdSlot.fenceValue))
@@ -919,6 +948,7 @@ bool CopyUpscalerInputsToDx12(
         recordTransientFailureLocked("dx12Queue->Signal(evalDoneFence12)", FailureScope::Eval, true);
         return false;
     }
+    g_state.evalDoneSignaledValue = doneVal;
 
     inputSlot.doneFenceValue = doneVal;
     cmdSlot.fenceValue = doneVal;
@@ -978,6 +1008,7 @@ bool RunPresentRoundTrip(IDXGISwapChain* swapChain, ID3D11Device* dx11Device,
         recordTransientFailureLocked("dx11Context->Signal(presentFence11)", FailureScope::Present, true);
         return false;
     }
+    g_state.presentLastSignaledValue = copyDone;
     g_state.dx11Context->Flush();
 
     hr = g_state.dx12Queue->Wait(g_state.presentFence12.Get(), copyDone);
@@ -1003,6 +1034,7 @@ bool RunPresentRoundTrip(IDXGISwapChain* swapChain, ID3D11Device* dx11Device,
             recordTransientFailureLocked("dx12Queue->Signal(presentFence12 skip)", FailureScope::Present, true);
             return false;
         }
+        g_state.presentLastSignaledValue = skipDone;
         g_state.presentCompletedRoundTrip = skipDone;
         // GPU-side wait so the next frame's CopyResource cannot overwrite sharedColor11
         // before DX12 drains past the queued Wait (and any partial work from warpFn).
@@ -1025,6 +1057,7 @@ bool RunPresentRoundTrip(IDXGISwapChain* swapChain, ID3D11Device* dx11Device,
         recordTransientFailureLocked("dx12Queue->Signal(presentFence12)", FailureScope::Present, true);
         return false;
     }
+    g_state.presentLastSignaledValue = warpDone;
 
     hr = g_state.dx11Context->Wait(g_state.presentFence11.Get(), warpDone);
     if (FAILED(hr))
@@ -1037,18 +1070,30 @@ bool RunPresentRoundTrip(IDXGISwapChain* swapChain, ID3D11Device* dx11Device,
 
     g_state.dx11Context->CopyResource(backbuffer11.Get(), g_state.sharedColor11.Get());
 
-    g_state.presentCompletedRoundTrip = ++g_state.presentFenceValue;
-    hr = g_state.dx11Context->Signal(g_state.presentFence11.Get(), g_state.presentCompletedRoundTrip);
+    const UINT64 roundTripDone = ++g_state.presentFenceValue;
+    hr = g_state.dx11Context->Signal(g_state.presentFence11.Get(), roundTripDone);
     if (FAILED(hr))
     {
-        LOG_ERROR("Reflex2Dx11: dx11Context->Signal(presentFence11 roundtrip, {}) failed: 0x{:08X}",
-                  g_state.presentCompletedRoundTrip, static_cast<uint32_t>(hr));
+        LOG_ERROR("Reflex2Dx11: dx11Context->Signal(presentFence11 roundtrip, {}) failed: 0x{:08X}", roundTripDone,
+                  static_cast<uint32_t>(hr));
         recordTransientFailureLocked("dx11Context->Signal(presentFence11 roundtrip)", FailureScope::Present, true);
         return false;
     }
+    g_state.presentLastSignaledValue = roundTripDone;
+    g_state.presentCompletedRoundTrip = roundTripDone;
     g_state.dx11Context->Flush();
     noteScopeSuccessLocked(FailureScope::Present);
     return true;
+}
+
+bool IsPermanentlyFailed() { return g_permanentlyFailed.load(std::memory_order_acquire); }
+
+void ResetFailureState()
+{
+    std::scoped_lock lock(g_state.mutex);
+    if (g_state.needsReset)
+        shutdownLocked();
+    resetRetryStateLocked();
 }
 
 void Shutdown()
