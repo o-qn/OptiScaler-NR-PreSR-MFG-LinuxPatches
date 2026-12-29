@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include <hidusage.h>
 
@@ -116,11 +117,14 @@ static_assert(offsetof(RAWINPUT, data.mouse) == sizeof(RAWINPUTHEADER));
 Reflex2ArrivedPacket g_reflex2Arrived[kReflex2ArrivedCap] {};
 std::mutex g_reflex2LeadMutex;
 USHORT g_reflex2EvictedButtonUps = 0; // guarded by g_reflex2LeadMutex
+int64_t g_reflex2LastLeadTotalX = 0;  // guarded by g_reflex2LeadMutex
+int64_t g_reflex2LastLeadTotalY = 0;  // guarded by g_reflex2LeadMutex
 std::atomic<uint64_t> g_reflex2ArrivedCount { 0 };
 std::atomic<HWND> g_reflex2MouseWnd { nullptr };
 std::atomic<HWND> g_reflex2GameMouseHwnd { nullptr };
 std::atomic<HWND> g_reflex2FallbackHwnd { nullptr };
 std::atomic<DWORD> g_reflex2GameMouseFlags { 0 };
+std::atomic<HANDLE> g_reflex2LastMouseDevice { nullptr };
 std::atomic<bool> g_reflex2MouseTaken { false };
 std::atomic<bool> g_reflex2ObserveOnly { false };
 std::atomic<bool> g_reflex2ThreadStarted { false };
@@ -216,6 +220,7 @@ bool ReadReflex2SyntheticPacket(HRAWINPUT handle, UINT command, LPVOID data, PUI
                 RAWINPUT recovered {};
                 recovered.header.dwType = RIM_TYPEMOUSE;
                 recovered.header.dwSize = static_cast<DWORD>(sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE));
+                recovered.header.hDevice = g_reflex2LastMouseDevice.load(std::memory_order_acquire);
                 recovered.data.mouse.ulButtons = g_reflex2EvictedButtonUps;
                 recovered.data.mouse.usButtonFlags = g_reflex2EvictedButtonUps;
                 std::memcpy(data, &recovered, whole);
@@ -262,6 +267,21 @@ uint64_t WriteReflex2ArrivedPacket(const Reflex2ArrivedPacket& src)
     return seq;
 }
 
+HWND ResolveReflex2TargetHwnd(HWND mouseWnd, bool front, HWND fg)
+{
+    HWND to = g_reflex2GameMouseHwnd.load(std::memory_order_acquire);
+    if (to == nullptr || !IsWindow(to))
+    {
+        if (front && fg != nullptr && fg != mouseWnd && IsWindow(fg))
+            to = fg;
+        else
+            to = g_reflex2FallbackHwnd.load(std::memory_order_acquire);
+    }
+    if (to == nullptr || to == mouseWnd || !IsWindow(to))
+        return nullptr;
+    return to;
+}
+
 LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_TIMER && wParam == kReflex2SettleTimerId)
@@ -270,7 +290,8 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             (g_reflex2HasLead.load(std::memory_order_acquire) ||
              Config::Instance()->Reflex2DrawAhead.value_or_default() > 0.0f))
         {
-            if (!IsCurrentProcessForeground() || MenuOverlayBase::IsVisible())
+            HWND fg = nullptr;
+            if (!IsCurrentProcessForeground(&fg) || MenuOverlayBase::IsVisible())
                 return 0;
 
             int32_t settleDx = 0;
@@ -282,15 +303,14 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 g_reflex2HasLead.store(leadTotalX != 0 || leadTotalY != 0, std::memory_order_release);
                 if (settleDx != 0 || settleDy != 0)
                 {
-                    HWND to = g_reflex2GameMouseHwnd.load(std::memory_order_acquire);
-                    if (to == nullptr || !IsWindow(to))
-                        to = g_reflex2FallbackHwnd.load(std::memory_order_acquire);
-                    if (to != nullptr && to != hwnd && IsWindow(to))
+                    HWND to = ResolveReflex2TargetHwnd(hwnd, true, fg);
+                    if (to != nullptr)
                     {
                         const uint64_t rSeq = Reflex2Bridge::CurrentRawMouseSeq();
                         Reflex2ArrivedPacket pkt {};
                         pkt.header.dwType = RIM_TYPEMOUSE;
                         pkt.header.dwSize = static_cast<DWORD>(sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE));
+                        pkt.header.hDevice = g_reflex2LastMouseDevice.load(std::memory_order_acquire);
                         pkt.mouse.lLastX = settleDx;
                         pkt.mouse.lLastY = settleDy;
                         pkt.reflexSeq = rSeq;
@@ -327,6 +347,9 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
         if (readRes != static_cast<UINT>(-1) && raw.header.dwType == RIM_TYPEMOUSE)
         {
+            if (raw.header.hDevice != nullptr)
+                g_reflex2LastMouseDevice.store(raw.header.hDevice, std::memory_order_release);
+
             HWND fg = nullptr;
             const bool front = IsCurrentProcessForeground(&fg);
             const bool overlayVisible = MenuOverlayBase::IsVisible();
@@ -342,15 +365,10 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
             }
 
-            HWND to = g_reflex2GameMouseHwnd.load(std::memory_order_acquire);
-            if (to == nullptr || !IsWindow(to))
-                to = g_reflex2FallbackHwnd.load(std::memory_order_acquire);
-            if ((to == nullptr || !IsWindow(to)) && front)
-                to = fg;
-            if (to == hwnd)
-                to = nullptr;
+            HWND to = ResolveReflex2TargetHwnd(hwnd, front, fg);
 
-            const bool wantsSink = (g_reflex2GameMouseFlags.load(std::memory_order_relaxed) & RIDEV_INPUTSINK) != 0;
+            const DWORD gameFlags = g_reflex2GameMouseFlags.load(std::memory_order_relaxed);
+            const bool wantsSink = (gameFlags & (RIDEV_INPUTSINK | RIDEV_EXINPUTSINK)) != 0;
             const bool passed = (to != nullptr) && (front || wantsSink);
             const bool relative = passed && (raw.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0;
             const bool trackForReflex = relative && front && !overlayVisible;
@@ -374,16 +392,22 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                        : FALSE;
             if (!posted)
             {
-                if (passed && (raw.mouse.usButtonFlags & kReflex2ButtonUpMask) != 0)
+                int64_t preserveLeadX = 0;
+                int64_t preserveLeadY = 0;
                 {
                     std::scoped_lock leadLock(g_reflex2LeadMutex);
-                    g_reflex2EvictedButtonUps |= (raw.mouse.usButtonFlags & kReflex2ButtonUpMask);
-                    Reflex2ArrivedPacket& slot = g_reflex2Arrived[seq % kReflex2ArrivedCap];
-                    if (slot.packetSeq == seq)
-                        slot.consumed = true;
+                    preserveLeadX = g_reflex2LastLeadTotalX;
+                    preserveLeadY = g_reflex2LastLeadTotalY;
+                    if (passed && (raw.mouse.usButtonFlags & kReflex2ButtonUpMask) != 0)
+                    {
+                        g_reflex2EvictedButtonUps |= (raw.mouse.usButtonFlags & kReflex2ButtonUpMask);
+                        Reflex2ArrivedPacket& slot = g_reflex2Arrived[seq % kReflex2ArrivedCap];
+                        if (slot.packetSeq == seq)
+                            slot.consumed = true;
+                    }
                 }
                 if (rSeq != 0)
-                    Reflex2Bridge::OnRawMouseConsumed(rSeq);
+                    Reflex2Bridge::OnRawMouseConsumed(rSeq, preserveLeadX, preserveLeadY);
             }
         }
 
@@ -393,14 +417,27 @@ LRESULT CALLBACK Reflex2LiveMouseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-struct Reflex2MouseThreadCtx
+struct Reflex2MouseThreadStartCtx
 {
     HANDLE readyEvent = nullptr;
+
+    ~Reflex2MouseThreadStartCtx()
+    {
+        if (readyEvent != nullptr)
+            CloseHandle(readyEvent);
+    }
 };
 
 DWORD WINAPI Reflex2LiveMouseThreadProc(LPVOID param)
 {
-    auto* ctx = static_cast<Reflex2MouseThreadCtx*>(param);
+    std::shared_ptr<Reflex2MouseThreadStartCtx> ctx;
+    if (param != nullptr)
+    {
+        auto* holder = static_cast<std::shared_ptr<Reflex2MouseThreadStartCtx>*>(param);
+        ctx = std::move(*holder);
+        delete holder;
+    }
+
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     const HINSTANCE hInst = GetCurrentModuleHandle();
@@ -420,6 +457,7 @@ DWORD WINAPI Reflex2LiveMouseThreadProc(LPVOID param)
 
     if (ctx != nullptr && ctx->readyEvent != nullptr)
         SetEvent(ctx->readyEvent);
+    ctx.reset();
 
     HWND hwnd = g_reflex2MouseWnd.load(std::memory_order_acquire);
     if (hwnd == nullptr)
@@ -440,25 +478,20 @@ void StartReflex2MouseThread()
     if (!g_reflex2ThreadStarted.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
         return;
 
-    auto* ctx = new Reflex2MouseThreadCtx {};
+    auto ctx = std::make_shared<Reflex2MouseThreadStartCtx>();
     ctx->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE hThread = CreateThread(nullptr, 0, Reflex2LiveMouseThreadProc, ctx, 0, nullptr);
+    auto* threadCtxHolder = new std::shared_ptr<Reflex2MouseThreadStartCtx>(ctx);
+    HANDLE hThread = CreateThread(nullptr, 0, Reflex2LiveMouseThreadProc, threadCtxHolder, 0, nullptr);
     if (hThread == nullptr)
     {
-        if (ctx->readyEvent != nullptr)
-            CloseHandle(ctx->readyEvent);
-        delete ctx;
+        delete threadCtxHolder;
         g_reflex2ThreadStarted.store(false, std::memory_order_release);
         return;
     }
 
     if (ctx->readyEvent != nullptr)
-    {
         WaitForSingleObject(ctx->readyEvent, 2000);
-        CloseHandle(ctx->readyEvent);
-    }
     CloseHandle(hThread);
-    delete ctx;
 
     if (g_reflex2MouseWnd.load(std::memory_order_acquire) == nullptr)
         LOG_WARN("Reflex2: failed to create live raw mouse message window");
@@ -491,12 +524,31 @@ bool RewriteMouseRegistrationIfWanted(RAWINPUTDEVICE& dev)
     if (extSink != nullptr && dev.hwndTarget == extSink)
         return false;
 
-    g_reflex2GameMouseFlags.store(dev.dwFlags, std::memory_order_relaxed);
-    g_reflex2GameMouseHwnd.store(dev.hwndTarget, std::memory_order_release);
-    dev.dwFlags |= RIDEV_INPUTSINK;
+    dev.dwFlags = (dev.dwFlags & ~RIDEV_EXINPUTSINK) | RIDEV_INPUTSINK;
     dev.hwndTarget = mouseWnd;
     return true;
 }
+
+void CommitReflex2MouseTakeover(DWORD origFlags, HWND origTarget)
+{
+    bool shouldLog = false;
+    {
+        static std::mutex commitMutex;
+        std::scoped_lock lock(commitMutex);
+        const DWORD prevFlags = g_reflex2GameMouseFlags.exchange(origFlags, std::memory_order_acq_rel);
+        const HWND prevTarget = g_reflex2GameMouseHwnd.exchange(origTarget, std::memory_order_acq_rel);
+        g_reflex2ObserveOnly.store(false, std::memory_order_release);
+        const bool wasTaken = g_reflex2MouseTaken.exchange(true, std::memory_order_acq_rel);
+        shouldLog = !wasTaken || prevFlags != origFlags || prevTarget != origTarget;
+    }
+
+    if (shouldLog)
+    {
+        LOG_INFO("Reflex2: live raw mouse input takeover active (flags=0x{:X}, target={:p})",
+                 static_cast<uint32_t>(origFlags), static_cast<void*>(origTarget));
+    }
+}
+
 bool IsMouseWndCurrentlyRegistered(HWND mouseWnd)
 {
     if (mouseWnd == nullptr)
@@ -535,6 +587,11 @@ void ResetReflex2TakeoverState(bool resetLead)
     g_reflex2GameMouseHwnd.store(nullptr, std::memory_order_release);
     if (resetLead)
     {
+        {
+            std::scoped_lock leadLock(g_reflex2LeadMutex);
+            g_reflex2LastLeadTotalX = 0;
+            g_reflex2LastLeadTotalY = 0;
+        }
         g_reflex2HasLead.store(false, std::memory_order_release);
         Reflex2Bridge::ResetDrawAheadLead();
     }
@@ -553,6 +610,8 @@ void MarkReflex2SyntheticConsumed(HRAWINPUT handle)
         return;
 
     uint64_t reflexSeq = 0;
+    int64_t consumeLeadTotalX = 0;
+    int64_t consumeLeadTotalY = 0;
     {
         std::scoped_lock leadLock(g_reflex2LeadMutex);
         const uint64_t newest = g_reflex2ArrivedCount.load(std::memory_order_relaxed);
@@ -565,10 +624,12 @@ void MarkReflex2SyntheticConsumed(HRAWINPUT handle)
 
         pkt.consumed = true;
         reflexSeq = pkt.reflexSeq;
+        consumeLeadTotalX = pkt.leadDecided ? pkt.leadTotalX : g_reflex2LastLeadTotalX;
+        consumeLeadTotalY = pkt.leadDecided ? pkt.leadTotalY : g_reflex2LastLeadTotalY;
     }
 
     if (reflexSeq != 0)
-        Reflex2Bridge::OnRawMouseConsumed(reflexSeq);
+        Reflex2Bridge::OnRawMouseConsumed(reflexSeq, consumeLeadTotalX, consumeLeadTotalY);
 }
 
 void UpdateReflex2FallbackHwnd(HWND hwnd) { g_reflex2FallbackHwnd.store(hwnd, std::memory_order_release); }
@@ -743,11 +804,12 @@ void EnsureReflex2LiveMouseTakeover()
     }
 
     UINT count = 0;
-    if (GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE)) == static_cast<UINT>(-1) || count == 0 ||
-        count > 64)
-    {
+    const UINT queryRes = GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE));
+    if (queryRes == static_cast<UINT>(-1) && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
         return;
-    }
+
+    if (count == 0 || count > 64)
+        return;
 
     std::array<RAWINPUTDEVICE, 64> devices {};
     if (GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE)) == static_cast<UINT>(-1))
@@ -770,10 +832,7 @@ void EnsureReflex2LiveMouseTakeover()
 
         if (ok)
         {
-            g_reflex2ObserveOnly.store(false, std::memory_order_release);
-            g_reflex2MouseTaken.store(true, std::memory_order_release);
-            LOG_INFO("Reflex2: live raw mouse input takeover active (flags=0x{:X}, target={:p})",
-                     static_cast<uint32_t>(origFlags), static_cast<void*>(origTarget));
+            CommitReflex2MouseTakeover(origFlags, origTarget);
         }
         else
         {
@@ -1591,16 +1650,20 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
                 if (seq != 0)
                 {
                     std::scoped_lock leadLock(g_reflex2LeadMutex);
+                    consumeLeadTotalX = g_reflex2LastLeadTotalX;
+                    consumeLeadTotalY = g_reflex2LastLeadTotalY;
                     const uint64_t newest = g_reflex2ArrivedCount.load(std::memory_order_relaxed);
                     if (seq <= newest && newest - seq < kReflex2ArrivedCap - 2)
                     {
                         Reflex2ArrivedPacket& pkt = g_reflex2Arrived[seq % kReflex2ArrivedCap];
                         if (pkt.packetSeq == seq)
                         {
+                            const bool wasConsumed = pkt.consumed;
                             pkt.consumed = true;
                             if (computeLead)
                             {
-                                if (!pkt.leadDecided && !pkt.isSettle)
+                                const bool newlyDecided = !pkt.leadDecided && !pkt.isSettle;
+                                if (newlyDecided)
                                 {
                                     pkt.leadDecided = true;
                                     if (Config::Instance()->Reflex2DrawAhead.value_or_default() > 0.0f ||
@@ -1612,12 +1675,27 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
                                         g_reflex2HasLead.store(pkt.leadTotalX != 0 || pkt.leadTotalY != 0,
                                                                std::memory_order_release);
                                     }
+                                    else
+                                    {
+                                        pkt.leadTotalX = g_reflex2LastLeadTotalX;
+                                        pkt.leadTotalY = g_reflex2LastLeadTotalY;
+                                    }
                                 }
                                 if (!pkt.isSettle && (pkt.leadAppliedDx != 0 || pkt.leadAppliedDy != 0))
                                 {
                                     input->data.mouse.lLastX += pkt.leadAppliedDx;
                                     input->data.mouse.lLastY += pkt.leadAppliedDy;
                                 }
+                                if (newlyDecided || (!wasConsumed && pkt.isSettle))
+                                {
+                                    g_reflex2LastLeadTotalX = pkt.leadTotalX;
+                                    g_reflex2LastLeadTotalY = pkt.leadTotalY;
+                                }
+                                consumeLeadTotalX = pkt.leadTotalX;
+                                consumeLeadTotalY = pkt.leadTotalY;
+                            }
+                            else if (pkt.leadDecided)
+                            {
                                 consumeLeadTotalX = pkt.leadTotalX;
                                 consumeLeadTotalY = pkt.leadTotalY;
                             }
@@ -1801,10 +1879,7 @@ BOOL WINAPI hkRegisterRawInputDevices(PCRAWINPUTDEVICE devices, UINT deviceCount
 
     if (taking)
     {
-        g_reflex2ObserveOnly.store(false, std::memory_order_release);
-        g_reflex2MouseTaken.store(true, std::memory_order_release);
-        LOG_INFO("Reflex2: live raw mouse input takeover active (flags=0x{:X}, target={:p})",
-                 static_cast<uint32_t>(origMouseFlags), static_cast<void*>(origMouseTarget));
+        CommitReflex2MouseTakeover(origMouseFlags, origMouseTarget);
     }
     else if (devices != nullptr && size == sizeof(RAWINPUTDEVICE) && deviceCount <= 64)
     {
