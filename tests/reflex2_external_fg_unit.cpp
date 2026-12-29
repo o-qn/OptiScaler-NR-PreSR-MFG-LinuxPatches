@@ -129,22 +129,28 @@ int main()
     const std::string getFnR2 = FunctionBody(slHooks, "sl::Result hkslGetFeatureFunction_reflex2Only(");
 
     Check(!setTagR2.empty() && setTagR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
-              setTagR2.find("return o_slSetTag_reflex2Only(viewport, tags, numTags, cmdBuffer);") != std::string::npos,
-          "hkslSetTag_reflex2Only checks D3D12 and forwards args unchanged");
-    Check(!setTagFrameR2.empty() && setTagFrameR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
-              setTagFrameR2.find("return o_slSetTagForFrame_reflex2Only(frame, viewport, resources, numResources, "
-                                 "cmdBuffer);") != std::string::npos,
-          "hkslSetTagForFrame_reflex2Only checks D3D12 and forwards args unchanged");
-    Check(!setConstR2.empty() && setConstR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
-              setConstR2.find("return o_slSetConstants_reflex2Only(values, frame, viewport);") != std::string::npos,
-          "hkslSetConstants_reflex2Only checks D3D12 and forwards args unchanged");
-    Check(!evalR2.empty() && evalR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
-              evalR2.find("return o_slEvaluateFeature_reflex2Only(feature, frame, inputs, numInputs, cmdBuffer);") !=
+              setTagR2.find("loadReflex2OnlyFn(o_slSetTag_reflex2Only)") != std::string::npos &&
+              setTagR2.find("return orig ? orig(viewport, tags, numTags, cmdBuffer) : sl::Result::eOk;") !=
                   std::string::npos,
-          "hkslEvaluateFeature_reflex2Only checks D3D12 and forwards args unchanged");
+          "hkslSetTag_reflex2Only atomically loads original, checks D3D12, and forwards args unchanged");
+    Check(!setTagFrameR2.empty() && setTagFrameR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
+              setTagFrameR2.find("loadReflex2OnlyFn(o_slSetTagForFrame_reflex2Only)") != std::string::npos &&
+              setTagFrameR2.find("return orig ? orig(frame, viewport, resources, numResources, cmdBuffer) : "
+                                 "sl::Result::eOk;") != std::string::npos,
+          "hkslSetTagForFrame_reflex2Only atomically loads original, checks D3D12, and forwards args unchanged");
+    Check(!setConstR2.empty() && setConstR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
+              setConstR2.find("loadReflex2OnlyFn(o_slSetConstants_reflex2Only)") != std::string::npos &&
+              setConstR2.find("return orig ? orig(values, frame, viewport) : sl::Result::eOk;") != std::string::npos,
+          "hkslSetConstants_reflex2Only atomically loads original, checks D3D12, and forwards args unchanged");
+    Check(!evalR2.empty() && evalR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
+              evalR2.find("loadReflex2OnlyFn(o_slEvaluateFeature_reflex2Only)") != std::string::npos &&
+              evalR2.find("return orig ? orig(feature, frame, inputs, numInputs, cmdBuffer) : sl::Result::eOk;") !=
+                  std::string::npos,
+          "hkslEvaluateFeature_reflex2Only atomically loads original, checks D3D12, and forwards args unchanged");
     Check(!getFnR2.empty() && getFnR2.find("sl::RenderAPI::eD3D12") != std::string::npos &&
-              getFnR2.find("o_slGetFeatureFunction_reflex2Only(feature, functionName, function);") != std::string::npos,
-          "hkslGetFeatureFunction_reflex2Only checks D3D12 and forwards args unchanged");
+              getFnR2.find("loadReflex2OnlyFn(o_slGetFeatureFunction_reflex2Only)") != std::string::npos &&
+              getFnR2.find("orig(feature, functionName, function);") != std::string::npos,
+          "hkslGetFeatureFunction_reflex2Only atomically loads original, checks D3D12, and forwards args unchanged");
 
     const std::string unhookLogOnly = FunctionBody(slHooks, "void StreamlineHooks::unhookInterposerLogOnly(");
     Check(!unhookLogOnly.empty() && unhookLogOnly.find("o_slSetTag_reflex2Only") != std::string::npos &&
@@ -428,6 +434,77 @@ int main()
     Check(menuCommon.find("config->Reflex2ShowOverlayTelemetry.value_or_default()") != std::string::npos &&
               menuCommon.find("Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason)") != std::string::npos,
           "menu_common FPS overlay gates compact Reflex 2 telemetry line behind Reflex2ShowOverlayTelemetry");
+
+    // 8. v0.7 Streamline sync, evaluate inputs[] tags, SetHostFrameGenActive paths, unhook/reload hardening, INI
+    const std::string forwardEvalTags = FunctionBody(slHooks, "void forwardReflex2EvaluateInputTags(");
+    const auto evalFwdPos = evalFeature.find("forwardReflex2EvaluateInputTags(");
+    const auto evalCallPos = evalFeature.find("Reflex2Bridge::OnStreamlineEvaluate(");
+    const auto evalR2FwdPos = evalR2.find("forwardReflex2EvaluateInputTags(");
+    const auto evalR2CallPos = evalR2.find("Reflex2Bridge::OnStreamlineEvaluate(");
+    Check(!forwardEvalTags.empty() &&
+              forwardEvalTags.find("inputs[i]->structType != sl::ResourceTag::s_structType") != std::string::npos &&
+              forwardEvalTags.find("sl::kBufferTypeDepth") != std::string::npos &&
+              forwardEvalTags.find("sl::kBufferTypeHiResDepth") != std::string::npos &&
+              forwardEvalTags.find("sl::kBufferTypeHUDLessColor") != std::string::npos &&
+              forwardEvalTags.find("Reflex2Bridge::OnStreamlineTags(") != std::string::npos,
+          "forwardReflex2EvaluateInputTags extracts Depth, HiResDepth, and HUDLessColor ResourceTags from inputs[]");
+    Check(evalFwdPos != std::string::npos && evalCallPos != std::string::npos && evalFwdPos < evalCallPos &&
+              evalFeature.find("!Reflex2Bridge::IsUsingDx11Bridge()") != std::string::npos &&
+              evalR2FwdPos != std::string::npos && evalR2CallPos != std::string::npos && evalR2FwdPos < evalR2CallPos &&
+              evalR2.find("!Reflex2Bridge::IsUsingDx11Bridge()") != std::string::npos &&
+              evalR2.find("Reflex2Bridge::IsD3D12Ready()") != std::string::npos,
+          "hkslEvaluateFeature and hkslEvaluateFeature_reflex2Only forward inputs[] ResourceTags before "
+          "OnStreamlineEvaluate under D3D12 guards");
+
+    const std::string syncOptiFg = FunctionBody(slHooks, "static void SyncOptiScalerHostFgActive(");
+    Check(!dlssgOpts.empty() &&
+              dlssgOpts.find("MayCallGameDlssg(o_slDLSSGSetOptions != nullptr)") != std::string::npos &&
+              dlssgOpts.find("reflexFrameCount > 0") != std::string::npos &&
+              dlssgOpts.find("sl::DLSSGMode::eDynamic") != std::string::npos &&
+              dlssgOpts.find("SyncOptiScalerHostFgActive();") != std::string::npos && !syncOptiFg.empty() &&
+              syncOptiFg.find("GameDlssgHasNoSay()") != std::string::npos &&
+              syncOptiFg.find("FGInput::Upscaler") != std::string::npos &&
+              syncOptiFg.find("Reflex2Bridge::SetHostFrameGenActive(active)") != std::string::npos &&
+              setConstants.find("SyncOptiScalerHostFgActive();") != std::string::npos &&
+              evalFeature.find("SyncOptiScalerHostFgActive();") != std::string::npos &&
+              evalR2.find("feature == sl::kFeatureDLSS_G") != std::string::npos &&
+              evalR2.find("Reflex2Bridge::SetHostFrameGenActive(true);") != std::string::npos &&
+              evalR2.find("decayExternalDlssgHostFgIfStale();") != std::string::npos,
+          "SetHostFrameGenActive covers eDynamic, XeMFG reflexFrameCount, GameDlssgHasNoSay/Upscaler, and External "
+          "DLSS-G evaluate");
+
+    const std::string unhookDlssg = FunctionBody(slHooks, "void StreamlineHooks::unhookDlssg(");
+    const auto dlssgElsePos = unhookDlssg.find("else");
+    const auto dlssgResetPos = unhookDlssg.find("o_dlssg_slGetPluginFunction = nullptr;");
+    const std::string hookPcl = FunctionBody(slHooks, "void StreamlineHooks::hookPcl(");
+    const std::string hookReflex = FunctionBody(slHooks, "void StreamlineHooks::hookReflex(");
+    Check(!unhookDlssg.empty() && dlssgElsePos != std::string::npos && dlssgResetPos != std::string::npos &&
+              dlssgElsePos < dlssgResetPos,
+          "unhookDlssg clears o_dlssg_slGetPluginFunction only in else (success) branch");
+    Check(hkslInit.find("clearReflex2InterposerMarkerTargets();") != std::string::npos &&
+              hkslInit.find("clearMarkerSlot(o_slPCLSetMarker);") != std::string::npos &&
+              hkslInit.find("clearMarkerSlot(o_slReflexSetMarker);") != std::string::npos &&
+              initLogOnly.find("clearReflex2InterposerMarkerTargets();") != std::string::npos &&
+              hookPcl.find("clearMarkerSlot(o_slPCLSetMarker);") != std::string::npos &&
+              hookReflex.find("clearMarkerSlot(o_slReflexSetMarker);") != std::string::npos &&
+              wrapMarker.find("isLoadedModuleAddress(") != std::string::npos &&
+              storeMarkerFn.find("isLoadedModuleAddress(") != std::string::npos,
+          "marker trampolines clear on SL re-init and plugin reload and recover from unloaded modules");
+    Check(slHooks.find("std::atomic_ref<Fn>(slot).load(std::memory_order_acquire)") != std::string::npos &&
+              slHooks.find("std::atomic_ref<Fn>(slot).store(value, std::memory_order_release)") != std::string::npos &&
+              unhookLogOnly.find("storeReflex2OnlyFn<PFnSlSetTag>(o_slSetTag_reflex2Only, nullptr)") !=
+                  std::string::npos,
+          "o_sl*_reflex2Only function pointers use atomic load/store helpers");
+
+    const std::string ini = ReadSource(root / "OptiScaler.ini");
+    const auto r2IniPos = ini.find("[Reflex2]");
+    const auto smIniPos = ini.find("[SmoothMotion]");
+    Check(!ini.empty() && r2IniPos != std::string::npos && smIniPos != std::string::npos && r2IniPos < smIniPos &&
+              ini.find("ShowOverlayTelemetry=auto") != std::string::npos &&
+              ini.find("(D3D12 & DX11).") != std::string::npos &&
+              ini.find("(D3D12 Streamline games only)") == std::string::npos,
+          "OptiScaler.ini places [Reflex2] before [SmoothMotion], includes ShowOverlayTelemetry, and documents "
+          "D3D12 & DX11");
 
     if (g_failures == 0)
         std::puts("All Reflex 2 External FG / review unit tests passed.");
