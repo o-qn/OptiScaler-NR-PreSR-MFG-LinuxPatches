@@ -506,6 +506,114 @@ int main()
           "OptiScaler.ini places [Reflex2] before [SmoothMotion], includes ShowOverlayTelemetry, and documents "
           "D3D12 & DX11");
 
+    // 9. v0.7 Reflex2Bridge, Reflex2Dx11Bridge, and NVNGX_Proxy fixes
+    const std::string dx11BridgeH = ReadSource(root / "OptiScaler" / "low_latency" / "Reflex2Dx11Bridge.h");
+    const std::string dx11Bridge = ReadSource(root / "OptiScaler" / "low_latency" / "Reflex2Dx11Bridge.cpp");
+    const std::string bridgeH = ReadSource(root / "OptiScaler" / "low_latency" / "Reflex2Bridge.h");
+    const std::string ngxProxy = ReadSource(root / "OptiScaler" / "proxies" / "NVNGX_Proxy.h");
+    Check(!dx11BridgeH.empty() && !dx11Bridge.empty() && !bridgeH.empty() && !ngxProxy.empty(),
+          "v0.7 bridge/proxy source files loaded");
+
+    const std::string onStreamlineEvaluate = FunctionBody(bridge, "void OnStreamlineEvaluate(");
+    const auto tagsDx11GuardPos = onStreamlineTags.find("IsUsingDx11Bridge()");
+    const auto tagsCastPos = onStreamlineTags.find("reinterpret_cast<ID3D12Resource*>");
+    const auto evalDx11GuardPos = onStreamlineEvaluate.find("IsUsingDx11Bridge()");
+    const auto evalCallEnginePos = onStreamlineEvaluate.find("engine().onStreamlineEvaluate(");
+    Check(!onStreamlineTags.empty() && tagsDx11GuardPos != std::string::npos && tagsCastPos != std::string::npos &&
+              tagsDx11GuardPos < tagsCastPos &&
+              onStreamlineTags.find("State::Instance().swapchainApi == API::DX11") != std::string::npos &&
+              onStreamlineTags.find("sl::kBufferTypeHiResDepth") != std::string::npos &&
+              !onStreamlineEvaluate.empty() && evalDx11GuardPos != std::string::npos &&
+              evalCallEnginePos != std::string::npos && evalDx11GuardPos < evalCallEnginePos &&
+              onStreamlineEvaluate.find("State::Instance().swapchainApi == API::DX11") != std::string::npos,
+          "OnStreamlineTags and OnStreamlineEvaluate guard against DX11/Vulkan before D3D12 casts and accept "
+          "kBufferTypeHiResDepth fallback");
+
+    const std::string syncUpscalerFg = FunctionBody(bridge, "void syncUpscalerFgActive()");
+    Check(!syncUpscalerFg.empty() && syncUpscalerFg.find("FGInput::Upscaler") != std::string::npos &&
+              syncUpscalerFg.find("FGOutput::NoFG") != std::string::npos &&
+              syncUpscalerFg.find("fg->IsActive()") != std::string::npos &&
+              syncUpscalerFg.find("!fg->IsPaused()") != std::string::npos &&
+              syncUpscalerFg.find("!fg->IsPassthrough()") != std::string::npos &&
+              syncUpscalerFg.find("SetHostFrameGenActive(active)") != std::string::npos &&
+              onBeforePresent.find("syncUpscalerFgActive();") != std::string::npos,
+          "OnBeforePresent syncs OptiScaler-owned FGInput::Upscaler active state to SetHostFrameGenActive");
+
+    const std::string isSupportedInput = FunctionBody(dx11Bridge, "bool isSupportedSharedInputDesc(");
+    const std::string toSharedFmt = FunctionBody(dx11Bridge, "DXGI_FORMAT toSharedInputFormat(");
+    const std::string ensureSharedInput = FunctionBody(dx11Bridge, "bool ensureSharedInputTextureLocked(");
+    Check(!isSupportedInput.empty() && isSupportedInput.find("desc.MipLevels >= 1") != std::string::npos &&
+              isSupportedInput.find("desc.ArraySize >= 1") != std::string::npos && !toSharedFmt.empty() &&
+              toSharedFmt.find("DXGI_FORMAT_D32_FLOAT") != std::string::npos &&
+              toSharedFmt.find("DXGI_FORMAT_R32_TYPELESS") != std::string::npos &&
+              toSharedFmt.find("DXGI_FORMAT_D16_UNORM") != std::string::npos &&
+              toSharedFmt.find("DXGI_FORMAT_R16_TYPELESS") != std::string::npos && !ensureSharedInput.empty() &&
+              ensureSharedInput.find("toSharedInputFormat(srcDesc.Format, isDepth)") != std::string::npos,
+          "Reflex2Dx11Bridge maps D32_FLOAT/D16_UNORM to R32_TYPELESS/R16_TYPELESS and allows mipmapped/arrayed "
+          "inputs");
+
+    const std::string setEnabledHint = FunctionBody(bridge, "void SetFrameWarpEnabledHint(");
+    const std::string retryInit = FunctionBody(bridge, "void RetryInit()");
+    const std::string resetFailure = FunctionBody(dx11Bridge, "void ResetFailureState()");
+    Check(dx11BridgeH.find("bool IsPermanentlyFailed();") != std::string::npos &&
+              dx11BridgeH.find("void ResetFailureState();") != std::string::npos &&
+              bridgeH.find("bool IsDx11BridgeFailed();") != std::string::npos && !resetFailure.empty() &&
+              renderMenu.find("IsDx11BridgeFailed()") != std::string::npos &&
+              renderMenu.find("DX11 interop failed (click Retry)") != std::string::npos &&
+              menuCommon.find("Reflex2Bridge::IsDx11BridgeFailed()") != std::string::npos &&
+              menuCommon.find("R2: DX11 interop failed (click Retry)") != std::string::npos &&
+              retryInit.find("Reflex2Dx11Bridge::ResetFailureState();") != std::string::npos &&
+              setEnabledHint.find("Reflex2Dx11Bridge::ResetFailureState();") != std::string::npos,
+          "DX11 permanentlyFailed surfaces failure + Retry in menu/overlay and resets on Retry or Off->On toggle");
+
+    const std::string getFeatureCommon = FunctionBody(ngxProxy, "static void GetFeatureCommonInfo(");
+    const std::string resetDx12Device = FunctionBody(ngxProxy, "static bool ResetDx12IfDeviceChanged(");
+    const std::string bootstrapDx12 = FunctionBody(ngxProxy, "static bool BootstrapDx12(");
+    Check(ngxProxy.find("std::atomic<bool> _dx12Inited") != std::string::npos &&
+              ngxProxy.find("std::atomic<ID3D12Device*> _dx12InitedDevice") != std::string::npos &&
+              !getFeatureCommon.empty() &&
+              getFeatureCommon.find("std::scoped_lock lock(_featurePathsMutex)") != std::string::npos &&
+              !resetDx12Device.empty() && !bootstrapDx12.empty() &&
+              bootstrapDx12.find("std::scoped_lock lock(_initMutex)") != std::string::npos &&
+              onBeforePresent.find("!state.externalFrameGeneration") != std::string::npos &&
+              onBeforePresent.find("!g_slV2D3D12Seen.load(std::memory_order_acquire)") != std::string::npos &&
+              onBeforePresent.find("state.activeFgInput != FGInput::DLSSG") != std::string::npos &&
+              onBeforePresent.find("state.activeFgOutput != FGOutput::DLSSG") != std::string::npos &&
+              onBeforePresent.find("NVNGXProxy::BootstrapDx12(curDevice.Get())") != std::string::npos &&
+              onBeforePresent.find("NVNGXProxy::ResetDx12IfDeviceChanged(curDevice.Get())") != std::string::npos,
+          "NVNGX_Proxy uses atomic _dx12Inited, mutex-guarded paths, device-change reset, and blocks bootstrap under "
+          "External FG / Streamline");
+
+    Check(bridge.find("g_initializedQueue") == std::string::npos &&
+              onBeforePresent.find("curDevice.Get() != g_initializedDevice.load(std::memory_order_acquire)") !=
+                  std::string::npos,
+          "OnBeforePresent tracks ID3D12Device changes only (no secondary command-queue thrashing)");
+
+    const std::string hooksMissingFn = FunctionBody(bridge, "bool areStreamlineHooksMissing(");
+    Check(!hooksMissingFn.empty() &&
+              hooksMissingFn.find("return externalFg || !sawUpscalerInputs;") != std::string::npos &&
+              onBeforePresent.find("areStreamlineHooksMissing(") != std::string::npos &&
+              renderMenu.find("areStreamlineHooksMissing(") != std::string::npos,
+          "External FG runtime toggle-on requires restart even when upscaler inputs are present");
+
+    const std::string dx11ShutdownLocked = FunctionBody(dx11Bridge, "void shutdownLocked()");
+    const auto diLabelPos = getInputLabel.find("\"DirectInput\"");
+    const auto obsLabelPos = getInputLabel.find("Reflex2MousePath::ObserveOnly");
+    Check(!dx11ShutdownLocked.empty() &&
+              dx11ShutdownLocked.find("g_state.evalCopyFence11.Get()") != std::string::npos &&
+              dx11ShutdownLocked.find("g_state.evalCopySignaledValue") != std::string::npos &&
+              dx11ShutdownLocked.find("g_state.presentLastSignaledValue") != std::string::npos &&
+              onBeforePresentDx11.find("Reflex2Dx11Bridge::IsPermanentlyFailed()") != std::string::npos &&
+              onBeforePresentDx11.find("g_lastDx11UpscalerCaptureTickMs.load(std::memory_order_acquire)") !=
+                  std::string::npos &&
+              diLabelPos != std::string::npos && obsLabelPos != std::string::npos && diLabelPos < obsLabelPos &&
+              renderMenu.find("state.swapchainApi == API::Vulkan") != std::string::npos &&
+              renderMenu.find("Unsupported on Vulkan") != std::string::npos &&
+              renderMenu.find("state.swapchainApi == API::DX11 && !sawUpscalerInputs") != std::string::npos &&
+              renderMenu.find("Waiting for DX11 upscaler inputs") != std::string::npos,
+          "DX11 shutdown drains evalCopy/present fences, skips stale/failed round-trips, orders DirectInput before "
+          "ObserveOnly, and reports Vulkan/DX11 status");
+
     if (g_failures == 0)
         std::puts("All Reflex 2 External FG / review unit tests passed.");
     else

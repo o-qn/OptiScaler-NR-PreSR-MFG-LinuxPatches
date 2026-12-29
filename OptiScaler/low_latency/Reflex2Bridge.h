@@ -28,6 +28,7 @@ bool IsRuntimeAvailable();
 void RefreshRuntimeAvailability();
 bool IsD3D12Ready();
 bool IsUsingDx11Bridge();
+bool IsDx11BridgeFailed();
 void SetStreamlineContext(bool slV2D3D12Seen, bool hooksAttached);
 void SetFrameWarpEnabledHint(bool enabled);
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId);

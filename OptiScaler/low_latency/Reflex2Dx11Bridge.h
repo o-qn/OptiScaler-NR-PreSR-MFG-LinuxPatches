@@ -34,6 +34,12 @@ bool CopyUpscalerInputsToDx12(
 bool RunPresentRoundTrip(IDXGISwapChain* swapChain, ID3D11Device* dx11Device,
                          const std::function<bool(ID3D12CommandQueue*, ID3D12Resource*)>& warpFn);
 
+// Returns true after the DX11<->DX12 bridge hits a permanent failure or exhausts retries.
+bool IsPermanentlyFailed();
+
+// Clears permanent/transient failure state so the bridge can retry (e.g. on Retry or Off->On toggle).
+void ResetFailureState();
+
 // Drains outstanding GPU fences and releases (or detaches on timeout) all
 // DX11<->DX12 interop resources.
 void Shutdown();

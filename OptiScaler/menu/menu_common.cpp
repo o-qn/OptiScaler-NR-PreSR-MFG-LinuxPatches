@@ -2399,23 +2399,31 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             if (config->Reflex2ShowOverlayTelemetry.value_or_default() && config->Reflex2FrameWarp.value_or_default() &&
                 Reflex2Bridge::IsD3D12Ready())
             {
-                const auto r2Status = Reflex2Bridge::GetStatus();
-                const char* r2State = r2Status.pausedReason != reflex2::WarpPauseReason::None ? "Paused"
-                                      : (r2Status.warpedFrames > 0)                           ? "Active"
-                                                                                              : "Wait";
-                if (r2Status.nativeTurnLatencyMs > 0.1f)
+                if (Reflex2Bridge::IsDx11BridgeFailed())
                 {
-                    ImGui::Text("R2: %s | %.1f/%.1fms | %llu/%llu | %s", r2State, r2Status.turnLatencyMs,
-                                r2Status.nativeTurnLatencyMs, static_cast<unsigned long long>(r2Status.warpedFrames),
-                                static_cast<unsigned long long>(r2Status.skippedFrames),
-                                Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason));
+                    ImGui::Text("R2: DX11 interop failed (click Retry)");
                 }
                 else
                 {
-                    ImGui::Text("R2: %s | %llu/%llu | %s", r2State,
-                                static_cast<unsigned long long>(r2Status.warpedFrames),
-                                static_cast<unsigned long long>(r2Status.skippedFrames),
-                                Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason));
+                    const auto r2Status = Reflex2Bridge::GetStatus();
+                    const char* r2State = r2Status.pausedReason != reflex2::WarpPauseReason::None ? "Paused"
+                                          : (r2Status.warpedFrames > 0)                           ? "Active"
+                                                                                                  : "Wait";
+                    if (r2Status.nativeTurnLatencyMs > 0.1f)
+                    {
+                        ImGui::Text("R2: %s | %.1f/%.1fms | %llu/%llu | %s", r2State, r2Status.turnLatencyMs,
+                                    r2Status.nativeTurnLatencyMs,
+                                    static_cast<unsigned long long>(r2Status.warpedFrames),
+                                    static_cast<unsigned long long>(r2Status.skippedFrames),
+                                    Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason));
+                    }
+                    else
+                    {
+                        ImGui::Text("R2: %s | %llu/%llu | %s", r2State,
+                                    static_cast<unsigned long long>(r2Status.warpedFrames),
+                                    static_cast<unsigned long long>(r2Status.skippedFrames),
+                                    Reflex2Bridge::GetInputPathLabel(r2Status.pausedReason));
+                    }
                 }
             }
         }

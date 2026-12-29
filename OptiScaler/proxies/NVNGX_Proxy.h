@@ -16,7 +16,10 @@
 
 #include "detours/detours.h"
 
+#include <algorithm>
+#include <atomic>
 #include <filesystem>
+#include <mutex>
 #include <vulkan/vulkan.hpp>
 
 inline const char* project_id_override = "24480451-f00d-face-1304-0308dabad187";
@@ -464,11 +467,14 @@ class NVNGXProxy
 {
   private:
     inline static NvngxModule _module;
+    inline static std::mutex _initMutex;
+    inline static std::mutex _featurePathsMutex;
 
     inline static bool _cudaInited = false;
-    inline static bool _dx11Inited = false;
-    inline static bool _dx12Inited = false;
-    inline static bool _vulkanInited = false;
+    inline static std::atomic<bool> _dx11Inited { false };
+    inline static std::atomic<bool> _dx12Inited { false };
+    inline static std::atomic<ID3D12Device*> _dx12InitedDevice { nullptr };
+    inline static std::atomic<bool> _vulkanInited { false };
     inline static thread_local bool _traceFeatureCreation = false;
 
     inline static void LogCallback(const char* message, NVSDK_NGX_Logging_Level loggingLevel,
@@ -677,24 +683,28 @@ class NVNGXProxy
 
     static void GetFeatureCommonInfo(NVSDK_NGX_FeatureCommonInfo* fcInfo)
     {
+        std::scoped_lock lock(_featurePathsMutex);
+        auto& pathsVec = State::Instance().NVNGX_FeatureInfo_Paths;
         if (State::Instance().NVNGX_DLSS_Path.has_value())
         {
             std::filesystem::path dlssPath(State::Instance().NVNGX_DLSS_Path.value());
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(dlssPath.remove_filename().wstring());
+            const std::wstring dlssDir = dlssPath.remove_filename().wstring();
+            if (std::find(pathsVec.begin(), pathsVec.end(), dlssDir) == pathsVec.end())
+                pathsVec.push_back(dlssDir);
         }
 
         // Allocate memory for the array of const wchar_t*
-        wchar_t const** paths = new const wchar_t*[State::Instance().NVNGX_FeatureInfo_Paths.size()];
+        wchar_t const** paths = new const wchar_t*[pathsVec.size()];
 
         // Copy the strings from the vector to the array
-        for (size_t i = 0; i < State::Instance().NVNGX_FeatureInfo_Paths.size(); ++i)
+        for (size_t i = 0; i < pathsVec.size(); ++i)
         {
-            paths[i] = State::Instance().NVNGX_FeatureInfo_Paths[i].c_str();
-            LOG_DEBUG("paths[{0}]: {1}", i, wstring_to_string(State::Instance().NVNGX_FeatureInfo_Paths[i]));
+            paths[i] = pathsVec[i].c_str();
+            LOG_DEBUG("paths[{0}]: {1}", i, wstring_to_string(pathsVec[i]));
         }
 
         fcInfo->PathListInfo.Path = paths;
-        fcInfo->PathListInfo.Length = static_cast<unsigned int>(State::Instance().NVNGX_FeatureInfo_Paths.size());
+        fcInfo->PathListInfo.Length = static_cast<unsigned int>(pathsVec.size());
 
         // Config logging
         fcInfo->LoggingInfo.MinimumLoggingLevel =
@@ -709,14 +719,17 @@ class NVNGXProxy
 
     static bool IsNVNGXInited()
     {
-        return _module.dll != nullptr && (_dx11Inited || _dx12Inited || _vulkanInited) &&
+        return _module.dll != nullptr &&
+               (_dx11Inited.load(std::memory_order_acquire) || _dx12Inited.load(std::memory_order_acquire) ||
+                _vulkanInited.load(std::memory_order_acquire)) &&
                Config::Instance()->DLSSEnabled.value_or_default();
     }
 
     // DirectX11
     static bool InitDx11(ID3D11Device* InDevice)
     {
-        if (_dx11Inited)
+        std::scoped_lock lock(_initMutex);
+        if (_dx11Inited.load(std::memory_order_acquire))
             return true;
 
         InitNVNGX();
@@ -747,13 +760,14 @@ class NVNGXProxy
 
         LOG_DEBUG("result: {0:X}", (UINT) nvResult);
 
-        _dx11Inited = (nvResult == NVSDK_NGX_Result_Success);
-        return _dx11Inited;
+        const bool ok = (nvResult == NVSDK_NGX_Result_Success);
+        _dx11Inited.store(ok, std::memory_order_release);
+        return ok;
     }
 
-    static void SetDx11Inited(bool value) { _dx11Inited = value; }
+    static void SetDx11Inited(bool value) { _dx11Inited.store(value, std::memory_order_release); }
 
-    static bool IsDx11Inited() { return _dx11Inited; }
+    static bool IsDx11Inited() { return _dx11Inited.load(std::memory_order_acquire); }
 
     static PFN_D3D11_Init_ProjectID D3D11_Init_ProjectID() { return _module.D3D11_Init_ProjectID; }
 
@@ -824,11 +838,83 @@ class NVNGXProxy
     }
 
     // DirectX12
+    static bool ResetDx12IfDeviceChanged(ID3D12Device* InDevice)
+    {
+        std::scoped_lock lock(_initMutex);
+        if (!_dx12Inited.load(std::memory_order_acquire) || InDevice == nullptr)
+            return false;
+
+        ID3D12Device* prevDevice = _dx12InitedDevice.load(std::memory_order_acquire);
+        if (prevDevice == nullptr || prevDevice == InDevice)
+            return false;
+
+        LOG_INFO("NVNGXProxy: D3D12 device changed ({:p} -> {:p}); resetting NGX D3D12 init state",
+                 static_cast<void*>(prevDevice), static_cast<void*>(InDevice));
+        _dx12Inited.store(false, std::memory_order_release);
+        _dx12InitedDevice.store(nullptr, std::memory_order_release);
+        return true;
+    }
+
     static bool InitDx12(ID3D12Device* InDevice)
     {
-        if (_dx12Inited)
-            return true;
+        std::scoped_lock lock(_initMutex);
+        if (_dx12Inited.load(std::memory_order_acquire))
+        {
+            ID3D12Device* prevDevice = _dx12InitedDevice.load(std::memory_order_acquire);
+            if (prevDevice == nullptr || InDevice == nullptr || prevDevice == InDevice)
+                return true;
 
+            LOG_INFO("NVNGXProxy: D3D12 device changed ({:p} -> {:p}); re-initializing NGX D3D12",
+                     static_cast<void*>(prevDevice), static_cast<void*>(InDevice));
+            _dx12Inited.store(false, std::memory_order_release);
+            _dx12InitedDevice.store(nullptr, std::memory_order_release);
+        }
+
+        return initDx12Locked(InDevice);
+    }
+
+    static bool BootstrapDx12(ID3D12Device* InDevice)
+    {
+        std::scoped_lock lock(_initMutex);
+        if (_dx12Inited.load(std::memory_order_acquire))
+        {
+            ID3D12Device* prevDevice = _dx12InitedDevice.load(std::memory_order_acquire);
+            if (prevDevice == nullptr || InDevice == nullptr || prevDevice == InDevice)
+                return true;
+
+            LOG_INFO("NVNGXProxy: D3D12 device changed ({:p} -> {:p}); resetting NGX D3D12 before bootstrap",
+                     static_cast<void*>(prevDevice), static_cast<void*>(InDevice));
+            _dx12Inited.store(false, std::memory_order_release);
+            _dx12InitedDevice.store(nullptr, std::memory_order_release);
+        }
+
+        auto& state = State::Instance();
+        if (state.NVNGX_ApplicationDataPath.empty())
+            state.NVNGX_ApplicationDataPath = Util::ExePath().parent_path().wstring();
+        if (state.NVNGX_Version == 0)
+            state.NVNGX_Version = static_cast<NVSDK_NGX_Version>(NVSDK_NGX_Version_API);
+        if (state.NVNGX_ApplicationId == 0 && state.NVNGX_ProjectId.empty())
+            state.NVNGX_ApplicationId = app_id_override;
+
+        return initDx12Locked(InDevice);
+    }
+
+    static void SetDx12Inited(bool value, ID3D12Device* device = nullptr)
+    {
+        if (!value)
+            _dx12InitedDevice.store(nullptr, std::memory_order_release);
+        else if (device != nullptr)
+            _dx12InitedDevice.store(device, std::memory_order_release);
+        _dx12Inited.store(value, std::memory_order_release);
+    }
+
+    static bool IsDx12Inited() { return _dx12Inited.load(std::memory_order_acquire); }
+
+    static ID3D12Device* Dx12InitedDevice() { return _dx12InitedDevice.load(std::memory_order_acquire); }
+
+  private:
+    static bool initDx12Locked(ID3D12Device* InDevice)
+    {
         InitNVNGX();
 
         if (_module.dll == nullptr)
@@ -857,14 +943,13 @@ class NVNGXProxy
 
         LOG_INFO("result: {0:X}", (UINT) nvResult);
 
-        _dx12Inited = (nvResult == NVSDK_NGX_Result_Success);
-        return _dx12Inited;
+        const bool ok = (nvResult == NVSDK_NGX_Result_Success);
+        _dx12InitedDevice.store(ok ? InDevice : nullptr, std::memory_order_release);
+        _dx12Inited.store(ok, std::memory_order_release);
+        return ok;
     }
 
-    static void SetDx12Inited(bool value) { _dx12Inited = value; }
-
-    static bool IsDx12Inited() { return _dx12Inited; }
-
+  public:
     static PFN_D3D12_Init_ProjectID D3D12_Init_ProjectID() { return _module.D3D12_Init_ProjectID; }
 
     static PFN_D3D12_Init D3D12_Init() { return _module.D3D12_Init; }
@@ -937,7 +1022,8 @@ class NVNGXProxy
     static bool InitVulkan(VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
                            PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA)
     {
-        if (_vulkanInited)
+        std::scoped_lock lock(_initMutex);
+        if (_vulkanInited.load(std::memory_order_acquire))
             return true;
 
         InitNVNGX();
@@ -967,14 +1053,15 @@ class NVNGXProxy
 
         LOG_DEBUG("result: {0:X}", (UINT) nvResult);
 
-        _vulkanInited = (nvResult == NVSDK_NGX_Result_Success);
+        const bool ok = (nvResult == NVSDK_NGX_Result_Success);
+        _vulkanInited.store(ok, std::memory_order_release);
 
-        return _vulkanInited;
+        return ok;
     }
 
-    static void SetVulkanInited(bool value) { _vulkanInited = value; }
+    static void SetVulkanInited(bool value) { _vulkanInited.store(value, std::memory_order_release); }
 
-    static bool IsVulkanInited() { return _vulkanInited; }
+    static bool IsVulkanInited() { return _vulkanInited.load(std::memory_order_acquire); }
 
     static PFN_VULKAN_Init_ProjectID VULKAN_Init_ProjectID() { return _module.VULKAN_Init_ProjectID; }
 

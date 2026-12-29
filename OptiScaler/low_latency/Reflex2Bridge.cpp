@@ -61,7 +61,6 @@ std::atomic<bool> g_engineInitialized { false };
 std::atomic<bool> g_initAttempted { false };
 std::atomic<bool> g_waitingForNgx { false };
 std::atomic<ID3D12Device*> g_initializedDevice { nullptr };
-std::atomic<ID3D12CommandQueue*> g_initializedQueue { nullptr };
 constexpr uint32_t kMaxInitRetries = 5;
 constexpr ULONGLONG kInitRetryBaseDelayMs = 1000ull;
 constexpr ULONGLONG kInitRetryMaxDelayMs = 16000ull;
@@ -162,6 +161,28 @@ std::atomic<bool> g_slV2D3D12Seen { false };
 std::atomic<bool> g_slHooksAttached { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
 std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
+std::atomic<uint64_t> g_lastDx11UpscalerCaptureTickMs { 0 };
+
+bool areStreamlineHooksMissing(bool externalFg, bool slV2D3D12Seen, bool slHooksAttached, bool sawUpscalerInputs)
+{
+    if (!slV2D3D12Seen || slHooksAttached)
+        return false;
+    return externalFg || !sawUpscalerInputs;
+}
+
+void syncUpscalerFgActive()
+{
+    const auto& state = State::Instance();
+    if (state.externalFrameGeneration)
+        return;
+
+    if (state.activeFgInput == FGInput::Upscaler && state.activeFgOutput != FGOutput::NoFG)
+    {
+        auto* fg = state.currentFG;
+        const bool active = fg != nullptr && fg->IsActive() && !fg->IsPaused() && !fg->IsPassthrough();
+        SetHostFrameGenActive(active);
+    }
+}
 
 bool isFrameWarpEnabledFast()
 {
@@ -493,6 +514,8 @@ bool IsD3D12Ready() { return g_engineInitialized.load(std::memory_order_acquire)
 
 bool IsUsingDx11Bridge() { return g_usingDx11Bridge.load(std::memory_order_acquire); }
 
+bool IsDx11BridgeFailed() { return IsUsingDx11Bridge() && Reflex2Dx11Bridge::IsPermanentlyFailed(); }
+
 void SetStreamlineContext(bool slV2D3D12Seen, bool hooksAttached)
 {
     g_slV2D3D12Seen.store(slV2D3D12Seen, std::memory_order_release);
@@ -501,7 +524,14 @@ void SetStreamlineContext(bool slV2D3D12Seen, bool hooksAttached)
 
 void SetFrameWarpEnabledHint(bool enabled)
 {
-    g_frameWarpEnabledState.store(enabled ? 1 : 0, std::memory_order_release);
+    const int prev = g_frameWarpEnabledState.exchange(enabled ? 1 : 0, std::memory_order_acq_rel);
+    if (enabled && prev != 1)
+    {
+        if (Reflex2Dx11Bridge::IsPermanentlyFailed())
+            Reflex2Dx11Bridge::ResetFailureState();
+        if (g_nextInitRetryTickMs.load(std::memory_order_acquire) == UINT64_MAX)
+            resetInitRetryState();
+    }
 }
 
 void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
@@ -663,11 +693,16 @@ uint64_t CurrentRawMouseSeq()
 void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t frameId,
                       ID3D12GraphicsCommandList* cmdList)
 {
+    if (IsUsingDx11Bridge() || State::Instance().swapchainApi == API::DX11 ||
+        State::Instance().swapchainApi == API::Vulkan)
+        return;
+
     if (!tags || numTags == 0 || g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable() ||
         !isFrameWarpEnabledFast() || !g_engineInitialized.load(std::memory_order_acquire))
         return;
 
     ID3D12Resource* depth = nullptr;
+    bool hasPrimaryDepth = false;
     uint32_t depthW = 0;
     uint32_t depthH = 0;
     uint32_t depthState = 0;
@@ -685,8 +720,10 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
         if (!tags[i].resource || !tags[i].resource->native)
             continue;
 
-        if (tags[i].type == sl::kBufferTypeDepth)
+        if (tags[i].type == sl::kBufferTypeDepth || (tags[i].type == sl::kBufferTypeHiResDepth && !hasPrimaryDepth))
         {
+            if (tags[i].type == sl::kBufferTypeDepth)
+                hasPrimaryDepth = true;
             depth = reinterpret_cast<ID3D12Resource*>(tags[i].resource->native);
             const auto desc = depth->GetDesc();
             depthFmt = static_cast<uint32_t>(desc.Format);
@@ -744,6 +781,10 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
 
 void OnStreamlineEvaluate(uint32_t featureId, uint32_t frameId, ID3D12GraphicsCommandList* cmdList)
 {
+    if (IsUsingDx11Bridge() || State::Instance().swapchainApi == API::DX11 ||
+        State::Instance().swapchainApi == API::Vulkan)
+        return;
+
     if (g_ngxShuttingDown.load(std::memory_order_acquire) || !IsRuntimeAvailable() || !isFrameWarpEnabledFast() ||
         !g_engineInitialized.load(std::memory_order_acquire) || !cmdList)
         return;
@@ -1106,13 +1147,17 @@ void OnDx11UpscalerEvaluate(ID3D11Device* dx11Device, ID3D11DeviceContext* dx11C
         [](const reflex2::UpscalerFrameInputs& filled, ID3D12GraphicsCommandList* cmdList)
         { engine().onUpscalerInputs(filled, cmdList); });
 
-    if (ok && !g_loggedFirstUpscaler)
+    if (ok)
     {
-        g_loggedFirstUpscaler = true;
-        LOG_INFO("Reflex2: first DX11->DX12 upscaler capture (depth={}x{} depthFmt={}, mv={}x{} mvFmt={}, "
-                 "scale=({:.2f},{:.2f}), fov={:.1f} deg, depthInv={})",
-                 dSubW, dSubH, static_cast<uint32_t>(depthDesc.Format), mvSubW, mvSubH, mvFmt, mvScaleX, mvScaleY,
-                 reflex2::math::radToDeg(fovYRad), depthInverted);
+        g_lastDx11UpscalerCaptureTickMs.store(GetTickCount64(), std::memory_order_release);
+        if (!g_loggedFirstUpscaler)
+        {
+            g_loggedFirstUpscaler = true;
+            LOG_INFO("Reflex2: first DX11->DX12 upscaler capture (depth={}x{} depthFmt={}, mv={}x{} mvFmt={}, "
+                     "scale=({:.2f},{:.2f}), fov={:.1f} deg, depthInv={})",
+                     dSubW, dSubH, static_cast<uint32_t>(depthDesc.Format), mvSubW, mvSubH, mvFmt, mvScaleX, mvScaleY,
+                     reflex2::math::radToDeg(fovYRad), depthInverted);
+        }
     }
 }
 
@@ -1144,25 +1189,25 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         return;
     }
 
-    const bool slHooksMissing = g_slV2D3D12Seen.load(std::memory_order_acquire) &&
-                                !g_slHooksAttached.load(std::memory_order_acquire) &&
-                                !g_sawUpscalerInputs.load(std::memory_order_acquire);
+    const auto& state = State::Instance();
+    const bool slHooksMissing = areStreamlineHooksMissing(
+        state.externalFrameGeneration, g_slV2D3D12Seen.load(std::memory_order_acquire),
+        g_slHooksAttached.load(std::memory_order_acquire), g_sawUpscalerInputs.load(std::memory_order_acquire));
     if (slHooksMissing)
     {
         OptiInput::RestoreReflex2OriginalMouseRegistration();
         return;
     }
 
+    syncUpscalerFgActive();
+
     Microsoft::WRL::ComPtr<ID3D12Device> curDevice;
     if (FAILED(cq->GetDevice(IID_PPV_ARGS(&curDevice))))
         curDevice.Reset();
 
-    const bool deviceOrQueueChanged =
-        g_engineInitialized.load(std::memory_order_acquire) &&
-        (cq != g_initializedQueue.load(std::memory_order_acquire) ||
-         (curDevice && curDevice.Get() != g_initializedDevice.load(std::memory_order_acquire)));
-    const bool needInitOrRetry =
-        !g_initAttempted.load(std::memory_order_acquire) || deviceOrQueueChanged || canRetryInitNow();
+    const bool deviceChanged = g_engineInitialized.load(std::memory_order_acquire) && curDevice &&
+                               curDevice.Get() != g_initializedDevice.load(std::memory_order_acquire);
+    const bool needInitOrRetry = !g_initAttempted.load(std::memory_order_acquire) || deviceChanged || canRetryInitNow();
 
     if (needInitOrRetry)
     {
@@ -1170,16 +1215,15 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         if (g_ngxShuttingDown.load(std::memory_order_acquire))
             return;
 
-        if (g_engineInitialized.load(std::memory_order_acquire) &&
-            (cq != g_initializedQueue.load(std::memory_order_acquire) ||
-             (curDevice && curDevice.Get() != g_initializedDevice.load(std::memory_order_acquire))))
+        if (g_engineInitialized.load(std::memory_order_acquire) && curDevice &&
+            curDevice.Get() != g_initializedDevice.load(std::memory_order_acquire))
         {
-            LOG_INFO("Reflex2: D3D12 device/queue changed; reinitializing FrameWarpEngine");
+            LOG_INFO("Reflex2: D3D12 device changed; reinitializing FrameWarpEngine");
             g_engineInitialized.store(false, std::memory_order_seq_cst);
             waitForInFlightEngineCallsLocked();
             engine().shutdown();
+            NVNGXProxy::ResetDx12IfDeviceChanged(curDevice.Get());
             g_initializedDevice.store(nullptr, std::memory_order_release);
-            g_initializedQueue.store(nullptr, std::memory_order_release);
             g_initAttempted.store(false, std::memory_order_release);
             g_waitingForNgx.store(false, std::memory_order_release);
             g_loggedWaitingForNgx = false;
@@ -1190,19 +1234,20 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         if (!g_engineInitialized.load(std::memory_order_acquire) &&
             (!g_initAttempted.load(std::memory_order_acquire) || canRetryInitNow()))
         {
+            if (curDevice)
+                NVNGXProxy::ResetDx12IfDeviceChanged(curDevice.Get());
+
             if (!NVNGXProxy::IsDx12Inited())
             {
-                if (g_sawUpscalerInputs.load(std::memory_order_acquire) && curDevice)
+                const bool canBootstrapNgx =
+                    g_sawUpscalerInputs.load(std::memory_order_acquire) && curDevice &&
+                    !state.externalFrameGeneration && !g_slV2D3D12Seen.load(std::memory_order_acquire) &&
+                    state.activeFgInput != FGInput::DLSSG && state.activeFgOutput != FGOutput::DLSSG &&
+                    state.activeFgInput != FGInput::NvngxFG;
+                if (canBootstrapNgx)
                 {
-                    auto& state = State::Instance();
-                    if (state.NVNGX_ApplicationDataPath.empty())
-                        state.NVNGX_ApplicationDataPath = Util::ExePath().parent_path().wstring();
-                    if (state.NVNGX_Version == 0)
-                        state.NVNGX_Version = static_cast<NVSDK_NGX_Version>(NVSDK_NGX_Version_API);
-                    if (state.NVNGX_ApplicationId == 0 && state.NVNGX_ProjectId.empty())
-                        state.NVNGX_ApplicationId = app_id_override;
-                    LOG_INFO("Reflex2: bootstrapping OptiScaler NGX D3D12 session for non-DLSS upscaler game");
-                    NVNGXProxy::InitDx12(curDevice.Get());
+                    LOG_INFO("Reflex2: bootstrapping OptiScaler NGX D3D12 session for non-Streamline upscaler game");
+                    NVNGXProxy::BootstrapDx12(curDevice.Get());
                 }
                 if (!NVNGXProxy::IsDx12Inited())
                 {
@@ -1221,7 +1266,6 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             if (curDevice && initEngineOnDx12DeviceLocked(curDevice.Get()))
             {
                 g_initializedDevice.store(curDevice.Get(), std::memory_order_release);
-                g_initializedQueue.store(cq, std::memory_order_release);
                 resetInitRetryState();
             }
             else
@@ -1290,12 +1334,17 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
         return;
     }
 
-    const bool deviceOrQueueChanged =
-        g_engineInitialized.load(std::memory_order_acquire) && WithDx12::IsInited() &&
-        (WithDx12::GetD3D12Device() != g_initializedDevice.load(std::memory_order_acquire) ||
-         WithDx12::GetD3D12CommandQueue() != g_initializedQueue.load(std::memory_order_acquire));
-    const bool needInitOrRetry =
-        !g_initAttempted.load(std::memory_order_acquire) || deviceOrQueueChanged || canRetryInitNow();
+    syncUpscalerFgActive();
+
+    if (Reflex2Dx11Bridge::IsPermanentlyFailed())
+    {
+        OptiInput::RestoreReflex2OriginalMouseRegistration();
+        return;
+    }
+
+    const bool deviceChanged = g_engineInitialized.load(std::memory_order_acquire) && WithDx12::IsInited() &&
+                               WithDx12::GetD3D12Device() != g_initializedDevice.load(std::memory_order_acquire);
+    const bool needInitOrRetry = !g_initAttempted.load(std::memory_order_acquire) || deviceChanged || canRetryInitNow();
 
     if (needInitOrRetry)
     {
@@ -1304,15 +1353,14 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
             return;
 
         if (g_engineInitialized.load(std::memory_order_acquire) && WithDx12::IsInited() &&
-            (WithDx12::GetD3D12Device() != g_initializedDevice.load(std::memory_order_acquire) ||
-             WithDx12::GetD3D12CommandQueue() != g_initializedQueue.load(std::memory_order_acquire)))
+            WithDx12::GetD3D12Device() != g_initializedDevice.load(std::memory_order_acquire))
         {
-            LOG_INFO("Reflex2: DX11->DX12 device/queue changed; reinitializing FrameWarpEngine");
+            LOG_INFO("Reflex2: DX11->DX12 device changed; reinitializing FrameWarpEngine");
             g_engineInitialized.store(false, std::memory_order_seq_cst);
             waitForInFlightEngineCallsLocked();
             engine().shutdown();
+            NVNGXProxy::ResetDx12IfDeviceChanged(WithDx12::GetD3D12Device());
             g_initializedDevice.store(nullptr, std::memory_order_release);
-            g_initializedQueue.store(nullptr, std::memory_order_release);
             g_initAttempted.store(false, std::memory_order_release);
             g_waitingForNgx.store(false, std::memory_order_release);
             g_loggedWaitingForNgx = false;
@@ -1345,7 +1393,6 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
             if (initEngineOnDx12DeviceLocked(dx12Device))
             {
                 g_initializedDevice.store(dx12Device, std::memory_order_release);
-                g_initializedQueue.store(dx12Queue, std::memory_order_release);
                 resetInitRetryState();
             }
             else
@@ -1379,6 +1426,15 @@ void OnBeforePresentDx11(IDXGISwapChain* pSwapChain, ID3D11Device* dx11Device, u
 
     syncConfigToEngine();
 
+    // Avoid full-screen DX11->DX12->DX11 backbuffer copy and fence round-trip when
+    // no recent DX11 upscaler depth/MV capture exists (e.g. loading screens or menus).
+    const uint64_t lastCaptureMs = g_lastDx11UpscalerCaptureTickMs.load(std::memory_order_acquire);
+    if (lastCaptureMs == 0 || (GetTickCount64() - lastCaptureMs) > 500ull)
+    {
+        engine().pauseDrawAhead();
+        return;
+    }
+
     const bool warped = Reflex2Dx11Bridge::RunPresentRoundTrip(
         pSwapChain, dx11Device, [frameId](ID3D12CommandQueue* q, ID3D12Resource* shared12)
         { return engine().onBeforePresent(q, shared12, frameId); });
@@ -1400,21 +1456,18 @@ reflex2::WarpStatus GetStatus()
 
 const char* GetInputPathLabel(reflex2::WarpPauseReason pausedReason)
 {
-    switch (OptiInput::GetReflex2MousePath())
-    {
-    case OptiInput::Reflex2MousePath::Buffered:
+    const auto mousePath = OptiInput::GetReflex2MousePath();
+    if (mousePath == OptiInput::Reflex2MousePath::Buffered)
         return "Buffered";
-    case OptiInput::Reflex2MousePath::LiveTakeover:
+    if (mousePath == OptiInput::Reflex2MousePath::LiveTakeover)
         return "Live";
-    case OptiInput::Reflex2MousePath::ObserveOnly:
-        return "Observe";
-    case OptiInput::Reflex2MousePath::Inactive:
-        break;
-    }
 
     const uint64_t lastDiMs = g_lastDirectInputTickMs.load(std::memory_order_acquire);
     if (lastDiMs != 0 && (GetTickCount64() - lastDiMs) < 2000ull)
         return "DirectInput";
+
+    if (mousePath == OptiInput::Reflex2MousePath::ObserveOnly)
+        return "Observe";
 
     if (pausedReason != reflex2::WarpPauseReason::None)
         return "Paused";
@@ -1431,11 +1484,12 @@ void RetryInit()
     waitForInFlightEngineCallsLocked();
     engine().shutdown();
     Reflex2Dx11Bridge::Shutdown();
+    Reflex2Dx11Bridge::ResetFailureState();
     g_initializedDevice.store(nullptr, std::memory_order_release);
-    g_initializedQueue.store(nullptr, std::memory_order_release);
     g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted.store(false, std::memory_order_release);
     g_waitingForNgx.store(false, std::memory_order_release);
+    g_lastDx11UpscalerCaptureTickMs.store(0, std::memory_order_release);
     resetInitRetryState();
     g_loggedWaitingForNgx = false;
     g_loggedFirstWarp = false;
@@ -1528,9 +1582,16 @@ void RenderMenu(Config* config, float menuResScale)
             if (st.nativeTurnLatencyMs > 0.1f)
                 ImGui::TextDisabled("Turn-to-GPU: %.1f ms (native %.1f ms)", st.turnLatencyMs, st.nativeTurnLatencyMs);
         }
-        else if (slV2D3D12Seen && !slHooksAttached && !sawUpscalerInputs)
+        else if (areStreamlineHooksMissing(state.externalFrameGeneration, slV2D3D12Seen, slHooksAttached,
+                                           sawUpscalerInputs))
         {
             drawAmber("Restart the game to finish enabling Frame Warp.");
+        }
+        else if (IsDx11BridgeFailed())
+        {
+            drawAmber("DX11 interop failed (click Retry)");
+            if (ImGui::SmallButton("Retry"))
+                RetryInit();
         }
         else if (waitingForNgx)
         {
@@ -1538,7 +1599,12 @@ void RenderMenu(Config* config, float menuResScale)
         }
         else if (!engineInit && !initAttempted)
         {
-            drawAmber("Waiting for Present...");
+            if (state.swapchainApi == API::Vulkan)
+                drawAmber("Unsupported on Vulkan (D3D12 / D3D11 with upscaler only).");
+            else if (state.swapchainApi == API::DX11 && !sawUpscalerInputs)
+                drawAmber("Waiting for DX11 upscaler inputs (enable an upscaler in-game)...");
+            else
+                drawAmber("Waiting for Present...");
         }
         else if (!st.ngxReady)
         {
@@ -1891,10 +1957,10 @@ void Shutdown()
     g_ngxEvaluateFeature = nullptr;
     g_ngxReleaseFeature = nullptr;
     g_initializedDevice.store(nullptr, std::memory_order_release);
-    g_initializedQueue.store(nullptr, std::memory_order_release);
     g_usingDx11Bridge.store(false, std::memory_order_release);
     g_initAttempted.store(false, std::memory_order_release);
     g_waitingForNgx.store(false, std::memory_order_release);
+    g_lastDx11UpscalerCaptureTickMs.store(0, std::memory_order_release);
     resetInitRetryState();
     g_loggedWaitingForNgx = false;
     g_loggedFirstWarp = false;
