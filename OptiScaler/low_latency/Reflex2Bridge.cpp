@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -310,6 +311,56 @@ void ngxSetResourceCb(void*, reflex2::LatewarpParams* params, const char* key, I
 {
     if (params)
         reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, resource);
+}
+
+std::mutex g_traceMutex;
+std::FILE* g_traceFile = nullptr;
+uint32_t g_traceLinesWritten = 0;
+
+void openTraceFile()
+{
+    std::scoped_lock lock(g_traceMutex);
+    if (g_traceFile)
+        return;
+    const auto tracePath = Util::ExePath().parent_path() / L"Reflex2Trace.jsonl";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tracePath.c_str(), L"wb") == 0 && f != nullptr)
+    {
+        std::setvbuf(f, nullptr, _IOFBF, 65536);
+        g_traceFile = f;
+        g_traceLinesWritten = 0;
+        LOG_INFO("Reflex2: diagnostic trace file opened: {}", wstring_to_string(tracePath.wstring()));
+    }
+    else
+    {
+        LOG_WARN("Reflex2: failed to open diagnostic trace file: {}", wstring_to_string(tracePath.wstring()));
+    }
+}
+
+void closeTraceFile()
+{
+    std::scoped_lock lock(g_traceMutex);
+    if (g_traceFile)
+    {
+        std::fflush(g_traceFile);
+        std::fclose(g_traceFile);
+        g_traceFile = nullptr;
+        LOG_INFO("Reflex2: diagnostic trace file closed ({} lines)", g_traceLinesWritten);
+    }
+}
+
+void reflex2TraceCb(void*, const char* line)
+{
+    if (!line || !*line)
+        return;
+    std::scoped_lock lock(g_traceMutex);
+    if (!g_traceFile)
+        return;
+    std::fputs(line, g_traceFile);
+    std::fputc('\n', g_traceFile);
+    ++g_traceLinesWritten;
+    if ((g_traceLinesWritten & 127u) == 0u || g_traceLinesWritten >= 20000u)
+        std::fflush(g_traceFile);
 }
 
 void reflex2LogCb(void*, reflex2::LogLevel level, const char* message)
@@ -939,6 +990,8 @@ bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
     const std::wstring dir = findLatewarpDir();
     const std::wstring logDir = (Util::ExePath().parent_path() / L"ngx_logs").wstring();
     engine().setLogCallback(reflex2LogCb);
+    openTraceFile();
+    engine().setTraceCallback(reflex2TraceCb);
     const bool ok = engine().initialize(device, cbs, dir, logDir, false);
     g_engineInitialized.store(ok, std::memory_order_release);
     if (ok)
@@ -1499,6 +1552,8 @@ void RetryInit()
     g_engineInitialized.store(false, std::memory_order_seq_cst);
     waitForInFlightEngineCallsLocked();
     engine().shutdown();
+    engine().setTraceCallback(nullptr);
+    closeTraceFile();
     Reflex2Dx11Bridge::Shutdown();
     Reflex2Dx11Bridge::ResetFailureState();
     g_initializedDevice.store(nullptr, std::memory_order_release);
@@ -1966,6 +2021,8 @@ void Shutdown()
     g_engineInitialized.store(false, std::memory_order_seq_cst);
     waitForInFlightEngineCallsLocked();
     engine().shutdown();
+    engine().setTraceCallback(nullptr);
+    closeTraceFile();
     Reflex2Dx11Bridge::Shutdown();
     g_ngxAllocateParams = nullptr;
     g_ngxDestroyParams = nullptr;
