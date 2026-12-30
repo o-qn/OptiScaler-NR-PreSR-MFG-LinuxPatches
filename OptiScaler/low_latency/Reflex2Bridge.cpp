@@ -150,6 +150,7 @@ bool g_loggedFirstDepth = false;
 bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
 bool g_loggedFirstSimStart = false;
+bool g_loggedFirstSimEnd = false;
 bool g_loggedFirstPresentStart = false;
 bool g_loggedFirstUpscaler = false;
 bool g_loggedFirstReflexMarker = false;
@@ -810,7 +811,7 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
     if (!guard)
         return;
 
-    // 0 = eSimulationStart, 4 = ePresentStart
+    // 0 = eSimulationStart, 1 = eSimulationEnd, 4 = ePresentStart
     if (marker == 0u)
     {
         if (!g_loggedFirstSimStart)
@@ -819,6 +820,15 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
             LOG_INFO("Reflex2: first eSimulationStart marker received (frame={})", frameId);
         }
         engine().onSimulationStart(frameId);
+    }
+    else if (marker == 1u)
+    {
+        if (!g_loggedFirstSimEnd)
+        {
+            g_loggedFirstSimEnd = true;
+            LOG_INFO("Reflex2: first eSimulationEnd marker received (frame={})", frameId);
+        }
+        engine().onSimulationEnd(frameId);
     }
     else if (marker == 4u)
     {
@@ -846,7 +856,7 @@ void OnReflexMarker(uint32_t marker, uint32_t frameId)
     if (!guard)
         return;
 
-    // NVAPI: 0 = SIMULATION_START, 4 = PRESENT_START
+    // NVAPI: 0 = SIMULATION_START, 1 = SIMULATION_END, 4 = PRESENT_START
     if (marker == 0u)
     {
         if (!g_loggedFirstReflexMarker)
@@ -855,6 +865,10 @@ void OnReflexMarker(uint32_t marker, uint32_t frameId)
             LOG_INFO("Reflex2: first NVAPI SIMULATION_START marker received (frame={})", frameId);
         }
         engine().onSimulationStart(frameId);
+    }
+    else if (marker == 1u)
+    {
+        engine().onSimulationEnd(frameId);
     }
     else if (marker == 4u)
     {
@@ -960,19 +974,21 @@ void logWarpStatsIfNeeded(bool warped, uint32_t bbFormat)
         g_lastStatsLogTickMs = nowMs;
         LOG_INFO("Reflex2 stats: warped={}, skipped={} (dis={}, marker={}, depth={}, calib={}, mouse={}, still={}, "
                  "ov={}, cam={}, fence={}, other={}), paused={}, hasCam={}, hasDepth={}, hasMark={}, src={}, mv={}, "
-                 "fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms "
-                 "(native={:.1f}ms), hudless={}, autoHud={}, gunMask={}, charMask={}, pivot={:.2f}m, "
-                 "blur={}, pad={}, lead=({},{}), delay={:.0f}ms, gun={:.2f}m, overscan={:.0f}%, "
-                 "liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), lastWarp=({:.2f}, {:.2f}) deg, "
-                 "arrivedEvents={}, mouseEvents={}",
+                 "phase={} [{}] (r={:.2f}/{:.2f}/{:.2f}), fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
+                 "earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), hudless={}, autoHud={}, "
+                 "gunMask={}, charMask={}, pivot={:.2f}m, blur={}, pad={}, lead=({},{}), delay={:.0f}ms, "
+                 "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
+                 "lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, mouseEvents={}",
                  st.warpedFrames, st.skippedFrames, st.disabledSkips, st.noMarkerSkips, st.noDepthSkips,
                  st.calibratingSkips, st.noLiveMouseSkips, st.stillSkips, st.overflowSkips, st.cameraSkips,
                  st.fenceSkips, st.otherSkips, reflex2::warpPauseReasonName(st.pausedReason), st.hasCamera, st.hasDepth,
-                 st.hasPresentMarkers, srcLabel, st.hasMotionVectors, st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs,
-                 st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs, st.nativeTurnLatencyMs, st.hudlessActive,
-                 st.temporalHudActive, st.gunMaskActive, st.charMaskActive, st.detectedPivotMeters, st.edgeBlurActive,
-                 st.mirrorEdgePadActive, st.drawAheadLeadX, st.drawAheadLeadY,
-                 Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+                 st.hasPresentMarkers, srcLabel, st.hasMotionVectors,
+                 reflex2::inputAnchorPhaseName(st.inputAnchorPhase), st.inputAnchorPhaseLocked ? "locked" : "probing",
+                 st.inputPhaseCorrStart, st.inputPhaseCorrEnd, st.inputPhaseCorrPrevStart, st.detectedFgMultiplier,
+                 st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
+                 st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive, st.charMaskActive,
+                 st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive, st.drawAheadLeadX,
+                 st.drawAheadLeadY, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
                  Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
                  Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
                  st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
@@ -1969,6 +1985,7 @@ void Shutdown()
     g_loggedFirstHudless = false;
     g_loggedFirstMouse = false;
     g_loggedFirstSimStart = false;
+    g_loggedFirstSimEnd = false;
     g_loggedFirstPresentStart = false;
     g_loggedFirstUpscaler = false;
     g_loggedFirstReflexMarker = false;
