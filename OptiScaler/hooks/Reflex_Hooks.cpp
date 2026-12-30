@@ -163,6 +163,8 @@ NvAPI_Status ReflexHooks::hkNvAPI_D3D_SetLatencyMarker(IUnknown* pDev,
         _lastDev[pSetLatencyMarkerParams->markerType] = pDev;
         if (pSetLatencyMarkerParams->markerType == SIMULATION_START)
             Reflex2Bridge::OnReflexMarker(0u, static_cast<uint32_t>(pSetLatencyMarkerParams->frameID));
+        else if (pSetLatencyMarkerParams->markerType == SIMULATION_END)
+            Reflex2Bridge::OnReflexMarker(1u, static_cast<uint32_t>(pSetLatencyMarkerParams->frameID));
         else if (pSetLatencyMarkerParams->markerType == PRESENT_START)
             Reflex2Bridge::OnReflexMarker(4u, static_cast<uint32_t>(pSetLatencyMarkerParams->frameID));
     }
