@@ -706,13 +706,13 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
     bool hasPrimaryDepth = false;
     uint32_t depthW = 0;
     uint32_t depthH = 0;
-    uint32_t depthState = 0;
+    uint32_t depthState = reflex2::kUnknownResourceState;
     uint32_t depthLifecycle = 0;
     uint32_t depthFmt = 0;
     ID3D12Resource* hudless = nullptr;
     uint32_t hudlessW = 0;
     uint32_t hudlessH = 0;
-    uint32_t hudlessState = 0;
+    uint32_t hudlessState = reflex2::kUnknownResourceState;
     uint32_t hudlessLifecycle = 0;
     uint32_t hudlessFmt = 0;
 
@@ -735,7 +735,8 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
                 depthW = static_cast<uint32_t>(desc.Width);
                 depthH = desc.Height;
             }
-            depthState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
+            depthState =
+                (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : reflex2::kUnknownResourceState;
             depthLifecycle = static_cast<uint32_t>(tags[i].lifecycle);
         }
         else if (tags[i].type == sl::kBufferTypeHUDLessColor)
@@ -750,7 +751,8 @@ void OnStreamlineTags(const sl::ResourceTag* tags, uint32_t numTags, uint32_t fr
                 hudlessW = static_cast<uint32_t>(desc.Width);
                 hudlessH = desc.Height;
             }
-            hudlessState = (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : 0u;
+            hudlessState =
+                (tags[i].resource->state != UINT_MAX) ? tags[i].resource->state : reflex2::kUnknownResourceState;
             hudlessLifecycle = static_cast<uint32_t>(tags[i].lifecycle);
         }
     }
@@ -972,28 +974,32 @@ void logWarpStatsIfNeeded(bool warped, uint32_t bbFormat)
     if (nowMs - g_lastStatsLogTickMs >= 5000ull)
     {
         g_lastStatsLogTickMs = nowMs;
-        LOG_INFO("Reflex2 stats: warped={}, skipped={} (dis={}, marker={}, depth={}, calib={}, mouse={}, still={}, "
-                 "ov={}, cam={}, fence={}, other={}), paused={}, hasCam={}, hasDepth={}, hasMark={}, src={}, mv={}, "
-                 "phase={} [{}] (r={:.2f}/{:.2f}/{:.2f}), fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
-                 "earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), hudless={}, autoHud={}, "
-                 "gunMask={}, charMask={}, pivot={:.2f}m, blur={}, pad={}, lead=({},{}), delay={:.0f}ms, "
-                 "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
-                 "lastWarp=({:.2f}, {:.2f}) deg, arrivedEvents={}, mouseEvents={}",
-                 st.warpedFrames, st.skippedFrames, st.disabledSkips, st.noMarkerSkips, st.noDepthSkips,
-                 st.calibratingSkips, st.noLiveMouseSkips, st.stillSkips, st.overflowSkips, st.cameraSkips,
-                 st.fenceSkips, st.otherSkips, reflex2::warpPauseReasonName(st.pausedReason), st.hasCamera, st.hasDepth,
-                 st.hasPresentMarkers, srcLabel, st.hasMotionVectors,
-                 reflex2::inputAnchorPhaseName(st.inputAnchorPhase), st.inputAnchorPhaseLocked ? "locked" : "probing",
-                 st.inputPhaseCorrStart, st.inputPhaseCorrEnd, st.inputPhaseCorrPrevStart, st.detectedFgMultiplier,
-                 st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
-                 st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive, st.charMaskActive,
-                 st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive, st.drawAheadLeadX,
-                 st.drawAheadLeadY, Config::Instance()->Reflex2InputDelayMs.value_or_default(),
-                 Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
-                 Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
-                 st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
-                 st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
-                 g_arrivedMouseEvents.load(std::memory_order_relaxed), g_mouseEvents.load(std::memory_order_relaxed));
+        LOG_INFO(
+            "Reflex2 stats: warped={}, skipped={} (dis={}, marker={}, depth={}, calib={}, mouse={}, still={}, "
+            "ov={}, cam={}, fence={}, other={}), paused={}, hasCam={}, hasDepth={}, hasMark={}, src={}, mv={}, "
+            "phase={} [{}] (r={:.2f}/{:.2f}/{:.2f}/{:.2f}/{:.2f}), fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
+            "earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), hudless={}, autoHud={}, "
+            "gunMask={}, charMask={}, pivot={:.2f}m, blur={}, pad={}, lead=({},{}), delay={:.0f}ms, "
+            "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
+            "lastWarp=({:.2f}, {:.2f}) deg, latch=(m={},gain={:.2f}ms,p95={:.2f}ms,wait={:.2f}ms,ok={},miss={}), "
+            "arrivedEvents={}, mouseEvents={}",
+            st.warpedFrames, st.skippedFrames, st.disabledSkips, st.noMarkerSkips, st.noDepthSkips, st.calibratingSkips,
+            st.noLiveMouseSkips, st.stillSkips, st.overflowSkips, st.cameraSkips, st.fenceSkips, st.otherSkips,
+            reflex2::warpPauseReasonName(st.pausedReason), st.hasCamera, st.hasDepth, st.hasPresentMarkers, srcLabel,
+            st.hasMotionVectors, reflex2::inputAnchorPhaseName(st.inputAnchorPhase),
+            st.inputAnchorPhaseLocked ? "locked" : "probing", st.inputPhaseCorrStart, st.inputPhaseCorrEnd,
+            st.inputPhaseCorrPrevStart, st.inputPhaseCorrPrevMidSimStart, st.inputPhaseCorrPrev2SimStart,
+            st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
+            st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive, st.charMaskActive,
+            st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive, st.drawAheadLeadX, st.drawAheadLeadY,
+            Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+            Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
+            Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
+            st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
+            st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
+            st.lateLatchModeActive, st.lateLatchGainMs, st.lateLatchP95GainMs, st.preWarpQueueWaitMs, st.lateLatchCount,
+            st.lateLatchWatchdogMisses, g_arrivedMouseEvents.load(std::memory_order_relaxed),
+            g_mouseEvents.load(std::memory_order_relaxed));
     }
 }
 
