@@ -146,6 +146,7 @@ bool canRetryInitNow()
 bool g_loggedWaitingForNgx = false;
 bool g_loggedFirstWarp = false;
 bool g_loggedFirstCamera = false;
+bool g_loggedFovMismatch = false;
 bool g_loggedFirstDepth = false;
 bool g_loggedFirstHudless = false;
 bool g_loggedFirstMouse = false;
@@ -161,6 +162,9 @@ std::atomic<bool> g_hostFgActive { false };
 std::atomic<bool> g_slV2D3D12Seen { false };
 std::atomic<bool> g_slHooksAttached { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
+std::atomic<uint64_t> g_lastStreamlineTokenTickMs { 0 };
+std::atomic<uint32_t> g_lastStreamlineFrameToken { 0 };
+std::atomic<uint32_t> g_lastStreamlinePresentToken { 0 };
 std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
 std::atomic<uint64_t> g_lastDx11UpscalerCaptureTickMs { 0 };
 
@@ -300,6 +304,12 @@ void ngxSetUIntCb(void*, reflex2::LatewarpParams* params, const char* key, uint3
         reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, value);
 }
 
+void ngxSetFloatCb(void*, reflex2::LatewarpParams* params, const char* key, float value)
+{
+    if (params)
+        reinterpret_cast<NVSDK_NGX_Parameter*>(params)->Set(key, value);
+}
+
 void ngxSetVoidPtrCb(void*, reflex2::LatewarpParams* params, const char* key, void* value)
 {
     if (params)
@@ -398,6 +408,7 @@ void syncConfigToEngine()
     wc.invertY = cfg->Reflex2InvertY.value_or_default();
     wc.autoSensitivity = cfg->Reflex2AutoSensitivity.value_or_default();
     wc.skipWhenCameraStill = cfg->Reflex2SkipWhenCameraStill.value_or_default();
+    wc.pauseOnVisibleCursor = cfg->Reflex2PauseOnVisibleCursor.value_or_default();
     engine().setConfig(wc);
 }
 
@@ -571,12 +582,20 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     cam.worldToView = reflex2::math::buildWorldToView(cam.pos, cam.right, cam.up, cam.fwd);
     cam.nearPlane = values.cameraNear;
     cam.farPlane = values.cameraFar;
-    cam.fovYRad = values.cameraFOV;
+    const float rawFov = values.cameraFOV;
+    const bool convertedFovFromDeg = std::isfinite(rawFov) && rawFov > 3.15f && rawFov <= 179.0f;
+    cam.fovYRad = convertedFovFromDeg ? (rawFov * 0.017453292519943295f) : rawFov;
     cam.aspectRatio = values.cameraAspectRatio;
     cam.depthInverted =
         (values.depthInverted == sl::Boolean::eInvalid) ? true : (values.depthInverted == sl::Boolean::eTrue);
     cam.frameId = frameId;
     cam.valid = true;
+
+    if (frameId != 0u)
+    {
+        g_lastStreamlineFrameToken.store(frameId, std::memory_order_release);
+        g_lastStreamlineTokenTickMs.store(GetTickCount64(), std::memory_order_release);
+    }
 
     ScopedEngineCall guard {};
     if (!guard)
@@ -585,10 +604,33 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     if (!g_loggedFirstCamera)
     {
         g_loggedFirstCamera = true;
-        LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad, depthInverted={}, "
-                 "near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
-                 frameId, cam.fovYRad, cam.depthInverted, cam.nearPlane, cam.farPlane, cam.viewToClip.m[10],
-                 cam.viewToClip.m[11], cam.viewToClip.m[14]);
+        if (convertedFovFromDeg)
+        {
+            LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad (from {:.1f} deg), "
+                     "depthInverted={}, near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
+                     frameId, cam.fovYRad, rawFov, cam.depthInverted, cam.nearPlane, cam.farPlane, cam.viewToClip.m[10],
+                     cam.viewToClip.m[11], cam.viewToClip.m[14]);
+        }
+        else
+        {
+            LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad, depthInverted={}, "
+                     "near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
+                     frameId, cam.fovYRad, cam.depthInverted, cam.nearPlane, cam.farPlane, cam.viewToClip.m[10],
+                     cam.viewToClip.m[11], cam.viewToClip.m[14]);
+        }
+    }
+
+    if (!g_loggedFovMismatch && std::fabs(cam.viewToClip.m[5]) > 1e-4f && std::isfinite(cam.fovYRad) &&
+        cam.fovYRad > 0.05f && cam.fovYRad < 3.0f)
+    {
+        const float projFovYRad = 2.0f * std::atan(1.0f / std::fabs(cam.viewToClip.m[5]));
+        if (std::isfinite(projFovYRad) && std::fabs(cam.fovYRad - projFovYRad) > 0.25f)
+        {
+            g_loggedFovMismatch = true;
+            LOG_WARN("Reflex2: Streamline cameraFOV ({:.2f} rad, raw={:.2f}) disagrees with projection m[5] "
+                     "({:.2f} rad)",
+                     cam.fovYRad, rawFov, projFovYRad);
+        }
     }
 
     engine().onStreamlineConstants(cam);
@@ -808,6 +850,13 @@ void OnStreamlineMarker(uint32_t marker, uint32_t frameId)
         return;
 
     g_lastStreamlineMarkerTickMs.store(GetTickCount64(), std::memory_order_release);
+    if (frameId != 0u && (marker == 0u || marker == 1u || marker == 4u))
+    {
+        g_lastStreamlineFrameToken.store(frameId, std::memory_order_release);
+        if (marker == 4u)
+            g_lastStreamlinePresentToken.store(frameId, std::memory_order_release);
+        g_lastStreamlineTokenTickMs.store(GetTickCount64(), std::memory_order_release);
+    }
 
     ScopedEngineCall guard {};
     if (!guard)
@@ -935,6 +984,7 @@ bool initEngineOnDx12DeviceLocked(ID3D12Device* device)
     cbs.evaluateFeature = ngxEvaluateFeatureCb;
     cbs.releaseFeature = ngxReleaseFeatureCb;
     cbs.setUInt = ngxSetUIntCb;
+    cbs.setFloat = ngxSetFloatCb;
     cbs.setVoidPtr = ngxSetVoidPtrCb;
     cbs.setResource = ngxSetResourceCb;
 
@@ -1329,7 +1379,18 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     const UINT bbIdx = sc3->GetCurrentBackBufferIndex();
     if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
     {
-        const bool warped = engine().onBeforePresent(cq, backbuffer, frameId);
+        uint32_t presentFrameId = frameId;
+        const uint64_t lastTokenMs = g_lastStreamlineTokenTickMs.load(std::memory_order_acquire);
+        if (lastTokenMs != 0 && (GetTickCount64() - lastTokenMs) < 1000ull)
+        {
+            const uint32_t slPresentToken = g_lastStreamlinePresentToken.load(std::memory_order_acquire);
+            const uint32_t slFrameToken = g_lastStreamlineFrameToken.load(std::memory_order_acquire);
+            if (slPresentToken != 0u)
+                presentFrameId = slPresentToken;
+            else if (slFrameToken != 0u)
+                presentFrameId = slFrameToken;
+        }
+        const bool warped = engine().onBeforePresent(cq, backbuffer, presentFrameId);
         logWarpStatsIfNeeded(warped, static_cast<uint32_t>(backbuffer->GetDesc().Format));
         backbuffer->Release();
     }
@@ -1987,6 +2048,7 @@ void Shutdown()
     g_loggedWaitingForNgx = false;
     g_loggedFirstWarp = false;
     g_loggedFirstCamera = false;
+    g_loggedFovMismatch = false;
     g_loggedFirstDepth = false;
     g_loggedFirstHudless = false;
     g_loggedFirstMouse = false;
@@ -1997,6 +2059,9 @@ void Shutdown()
     g_loggedFirstReflexMarker = false;
     g_sawUpscalerInputs.store(false, std::memory_order_release);
     g_lastStreamlineMarkerTickMs.store(0, std::memory_order_release);
+    g_lastStreamlineTokenTickMs.store(0, std::memory_order_release);
+    g_lastStreamlineFrameToken.store(0, std::memory_order_release);
+    g_lastStreamlinePresentToken.store(0, std::memory_order_release);
     g_lastDirectInputTickMs.store(0, std::memory_order_release);
     g_mouseEvents.store(0, std::memory_order_relaxed);
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);

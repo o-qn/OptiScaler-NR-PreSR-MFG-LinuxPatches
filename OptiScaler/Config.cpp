@@ -1200,6 +1200,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             Reflex2ToggleKey.set_from_config(readInt("Reflex2", "ToggleKey"));
             Reflex2AutoSensitivity.set_from_config(readBool("Reflex2", "AutoSensitivity"));
             Reflex2SkipWhenCameraStill.set_from_config(readBool("Reflex2", "SkipWhenCameraStill"));
+            Reflex2PauseOnVisibleCursor.set_from_config(readBool("Reflex2", "PauseOnVisibleCursor"));
             Reflex2CameraSource.set_from_config(readInt("Reflex2", "CameraSource"));
             Reflex2ManualFovDeg.set_from_config(readFloat("Reflex2", "ManualFovDeg"));
             Reflex2ManualSensYaw.set_from_config(readFloat("Reflex2", "ManualSensYaw"));
@@ -2321,6 +2322,8 @@ bool Config::SaveIni(std::filesystem::path destination)
                      GetBoolValue(Instance()->Reflex2AutoSensitivity.value_for_config()).c_str());
         ini.SetValue("Reflex2", "SkipWhenCameraStill",
                      GetBoolValue(Instance()->Reflex2SkipWhenCameraStill.value_for_config()).c_str());
+        ini.SetValue("Reflex2", "PauseOnVisibleCursor",
+                     GetBoolValue(Instance()->Reflex2PauseOnVisibleCursor.value_for_config()).c_str());
         ini.SetValue("Reflex2", "CameraSource",
                      GetIntValue(Instance()->Reflex2CameraSource.value_for_config()).c_str());
         ini.SetValue("Reflex2", "ManualFovDeg",

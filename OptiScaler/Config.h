@@ -914,6 +914,7 @@ class Config
     CustomOptional<int> Reflex2ToggleKey { UnboundKey };
     CustomOptional<bool> Reflex2AutoSensitivity { true };
     CustomOptional<bool> Reflex2SkipWhenCameraStill { true };
+    CustomOptional<bool> Reflex2PauseOnVisibleCursor { false };
     CustomOptional<int> Reflex2CameraSource { 0 }; // 0 = Auto, 1 = Streamline, 2 = Universal (MV)
     CustomOptional<float> Reflex2ManualFovDeg { 0.0f };
     CustomOptional<float> Reflex2ManualSensYaw { 0.06f };
