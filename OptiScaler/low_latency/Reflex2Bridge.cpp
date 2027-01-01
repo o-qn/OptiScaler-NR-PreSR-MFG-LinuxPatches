@@ -163,6 +163,7 @@ std::atomic<bool> g_slV2D3D12Seen { false };
 std::atomic<bool> g_slHooksAttached { false };
 std::atomic<uint64_t> g_lastStreamlineMarkerTickMs { 0 };
 std::atomic<uint64_t> g_lastStreamlineTokenTickMs { 0 };
+std::atomic<uint64_t> g_lastStreamlineCameraTickMs { 0 };
 std::atomic<uint32_t> g_lastStreamlineFrameToken { 0 };
 std::atomic<uint32_t> g_lastStreamlinePresentToken { 0 };
 std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
@@ -593,8 +594,10 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
 
     if (frameId != 0u)
     {
+        const uint64_t nowMs = GetTickCount64();
         g_lastStreamlineFrameToken.store(frameId, std::memory_order_release);
-        g_lastStreamlineTokenTickMs.store(GetTickCount64(), std::memory_order_release);
+        g_lastStreamlineTokenTickMs.store(nowMs, std::memory_order_release);
+        g_lastStreamlineCameraTickMs.store(nowMs, std::memory_order_release);
     }
 
     ScopedEngineCall guard {};
@@ -1380,8 +1383,13 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
     {
         uint32_t presentFrameId = frameId;
+        const uint64_t nowMs = GetTickCount64();
+        const uint64_t lastCamMs = g_lastStreamlineCameraTickMs.load(std::memory_order_acquire);
         const uint64_t lastTokenMs = g_lastStreamlineTokenTickMs.load(std::memory_order_acquire);
-        if (lastTokenMs != 0 && (GetTickCount64() - lastTokenMs) < 1000ull)
+        // Only substitute sl::FrameToken when a recent sl::Constants camera confirms Streamline mode;
+        // hybrid games sending Reflex markers without sl::Constants run Universal mode via _frameCounter.
+        if (lastCamMs != 0 && nowMs >= lastCamMs && (nowMs - lastCamMs) < 1000ull && lastTokenMs != 0 &&
+            nowMs >= lastTokenMs && (nowMs - lastTokenMs) < 1000ull)
         {
             const uint32_t slPresentToken = g_lastStreamlinePresentToken.load(std::memory_order_acquire);
             const uint32_t slFrameToken = g_lastStreamlineFrameToken.load(std::memory_order_acquire);
@@ -2060,6 +2068,7 @@ void Shutdown()
     g_sawUpscalerInputs.store(false, std::memory_order_release);
     g_lastStreamlineMarkerTickMs.store(0, std::memory_order_release);
     g_lastStreamlineTokenTickMs.store(0, std::memory_order_release);
+    g_lastStreamlineCameraTickMs.store(0, std::memory_order_release);
     g_lastStreamlineFrameToken.store(0, std::memory_order_release);
     g_lastStreamlinePresentToken.store(0, std::memory_order_release);
     g_lastDirectInputTickMs.store(0, std::memory_order_release);
