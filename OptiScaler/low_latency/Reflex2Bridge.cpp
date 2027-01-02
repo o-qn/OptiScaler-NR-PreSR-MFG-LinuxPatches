@@ -7,6 +7,7 @@
 #include <Logger.h>
 #include <State.h>
 #include <Util.h>
+#include <framegen/xefg/XeFGPacing.h>
 #include <low_latency/Reflex2ExternalPolicy.h>
 #include <menu/MenuLayout.h>
 #include <menu/input/input_system.h>
@@ -155,6 +156,9 @@ bool g_loggedFirstSimEnd = false;
 bool g_loggedFirstPresentStart = false;
 bool g_loggedFirstUpscaler = false;
 bool g_loggedFirstReflexMarker = false;
+bool g_loggedXefgHintSeen = false;
+bool g_loggedXefgHintMissing = false;
+uint32_t g_xefgActiveFramesWithoutHint = 0u;
 std::atomic<bool> g_sawUpscalerInputs { false };
 std::atomic<bool> g_usingDx11Bridge { false };
 std::atomic<int> g_frameWarpEnabledState { -1 }; // -1 = unchecked, 0 = off, 1 = on
@@ -166,6 +170,8 @@ std::atomic<uint64_t> g_lastStreamlineTokenTickMs { 0 };
 std::atomic<uint64_t> g_lastStreamlineCameraTickMs { 0 };
 std::atomic<uint32_t> g_lastStreamlineFrameToken { 0 };
 std::atomic<uint32_t> g_lastStreamlinePresentToken { 0 };
+std::atomic<uint32_t> g_lastObservedPresentFrameId { 0 };
+std::atomic<uint32_t> g_prevObservedPresentFrameId { 0 };
 std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
 std::atomic<uint64_t> g_lastDx11UpscalerCaptureTickMs { 0 };
 
@@ -589,9 +595,10 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     const float absM5 = std::fabs(cam.viewToClip.m[5]);
     const float projFovYRad = (std::isfinite(absM5) && absM5 > 1e-4f) ? (2.0f * std::atan(1.0f / absM5)) : 0.0f;
     const bool projFovValid = std::isfinite(projFovYRad) && projFovYRad > 0.05f && projFovYRad < 3.0f;
-    const bool useProjFov = projFovValid && (!std::isfinite(reportedFovRad) || reportedFovRad <= 0.05f ||
-                                             reportedFovRad >= 3.0f || std::fabs(reportedFovRad - projFovYRad) > 0.25f);
-    cam.fovYRad = useProjFov ? projFovYRad : reportedFovRad;
+    const bool fovMismatch =
+        projFovValid && (!std::isfinite(reportedFovRad) || reportedFovRad <= 0.05f || reportedFovRad >= 3.0f ||
+                         std::fabs(reportedFovRad - projFovYRad) > 0.15f);
+    cam.fovYRad = projFovValid ? projFovYRad : reportedFovRad;
     cam.aspectRatio = values.cameraAspectRatio;
     cam.depthInverted =
         (values.depthInverted == sl::Boolean::eInvalid) ? true : (values.depthInverted == sl::Boolean::eTrue);
@@ -613,7 +620,7 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     if (!g_loggedFirstCamera)
     {
         g_loggedFirstCamera = true;
-        if (useProjFov)
+        if (fovMismatch)
         {
             LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad (from m[5]; raw={:.2f}), "
                      "depthInverted={}, near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
@@ -636,7 +643,7 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
         }
     }
 
-    if (useProjFov && !g_loggedFovMismatch)
+    if (fovMismatch && !g_loggedFovMismatch)
     {
         g_loggedFovMismatch = true;
         LOG_WARN("Reflex2: Streamline cameraFOV ({:.2f} rad, raw={:.2f}) disagrees with projection m[5] "
@@ -1035,32 +1042,34 @@ void logWarpStatsIfNeeded(bool warped, uint32_t bbFormat)
     if (nowMs - g_lastStatsLogTickMs >= 5000ull)
     {
         g_lastStatsLogTickMs = nowMs;
-        LOG_INFO(
-            "Reflex2 stats: warped={}, skipped={} (dis={}, marker={}, depth={}, calib={}, mouse={}, still={}, "
-            "ov={}, cam={}, fence={}, other={}), paused={}, hasCam={}, hasDepth={}, hasMark={}, src={}, mv={}, "
-            "phase={} [{}] (r={:.2f}/{:.2f}/{:.2f}/{:.2f}/{:.2f}), fg={}x, fgTiming=(base={:.1f}ms, span={:.1f}ms, "
-            "earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), hudless={}, autoHud={}, "
-            "gunMask={}, charMask={}, pivot={:.2f}m, blur={}, pad={}, lead=({},{}), delay={:.0f}ms, "
-            "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
-            "lastWarp=({:.2f}, {:.2f}) deg, latch=(m={},gain={:.2f}ms,p95={:.2f}ms,wait={:.2f}ms,ok={},miss={}), "
-            "arrivedEvents={}, mouseEvents={}",
-            st.warpedFrames, st.skippedFrames, st.disabledSkips, st.noMarkerSkips, st.noDepthSkips, st.calibratingSkips,
-            st.noLiveMouseSkips, st.stillSkips, st.overflowSkips, st.cameraSkips, st.fenceSkips, st.otherSkips,
-            reflex2::warpPauseReasonName(st.pausedReason), st.hasCamera, st.hasDepth, st.hasPresentMarkers, srcLabel,
-            st.hasMotionVectors, reflex2::inputAnchorPhaseName(st.inputAnchorPhase),
-            st.inputAnchorPhaseLocked ? "locked" : "probing", st.inputPhaseCorrStart, st.inputPhaseCorrEnd,
-            st.inputPhaseCorrPrevStart, st.inputPhaseCorrPrevMidSimStart, st.inputPhaseCorrPrev2SimStart,
-            st.detectedFgMultiplier, st.fgBaseMs, st.fgSpanMs, st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs,
-            st.nativeTurnLatencyMs, st.hudlessActive, st.temporalHudActive, st.gunMaskActive, st.charMaskActive,
-            st.detectedPivotMeters, st.edgeBlurActive, st.mirrorEdgePadActive, st.drawAheadLeadX, st.drawAheadLeadY,
-            Config::Instance()->Reflex2InputDelayMs.value_or_default(),
-            Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
-            Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
-            st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
-            st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
-            st.lateLatchModeActive, st.lateLatchGainMs, st.lateLatchP95GainMs, st.preWarpQueueWaitMs, st.lateLatchCount,
-            st.lateLatchWatchdogMisses, g_arrivedMouseEvents.load(std::memory_order_relaxed),
-            g_mouseEvents.load(std::memory_order_relaxed));
+        LOG_INFO("Reflex2 stats: warped={}, skipped={} (dis={}, marker={}, depth={}, calib={}, mouse={}, still={}, "
+                 "ov={}, cam={}, fence={}, other={}), paused={}, hasCam={}, hasDepth={}, hasMark={}, src={}, mv={}, "
+                 "phase={} [{}] (r={:.2f}/{:.2f}/{:.2f}/{:.2f}/{:.2f}), fg={}x, fgSrc={}, isGen={}, phaseT={:.2f}, "
+                 "fgTiming=(base={:.1f}ms, span={:.1f}ms, "
+                 "earlier={:.1f}ms, age={:.1f}ms), turn={:.1f}ms (native={:.1f}ms), hudless={}, autoHud={}, "
+                 "gunMask={}, charMask={}, pivot={:.2f}m, blur={}, pad={}, lead=({},{}), delay={:.0f}ms, "
+                 "gun={:.2f}m, overscan={:.0f}%, liveMouse={}, sens=({:.4f} [{}], {:.4f} [{}]), "
+                 "lastWarp=({:.2f}, {:.2f}) deg, latch=(m={},gain={:.2f}ms,p95={:.2f}ms,wait={:.2f}ms,ok={},miss={}), "
+                 "arrivedEvents={}, mouseEvents={}",
+                 st.warpedFrames, st.skippedFrames, st.disabledSkips, st.noMarkerSkips, st.noDepthSkips,
+                 st.calibratingSkips, st.noLiveMouseSkips, st.stillSkips, st.overflowSkips, st.cameraSkips,
+                 st.fenceSkips, st.otherSkips, reflex2::warpPauseReasonName(st.pausedReason), st.hasCamera, st.hasDepth,
+                 st.hasPresentMarkers, srcLabel, st.hasMotionVectors,
+                 reflex2::inputAnchorPhaseName(st.inputAnchorPhase), st.inputAnchorPhaseLocked ? "locked" : "probing",
+                 st.inputPhaseCorrStart, st.inputPhaseCorrEnd, st.inputPhaseCorrPrevStart,
+                 st.inputPhaseCorrPrevMidSimStart, st.inputPhaseCorrPrev2SimStart, st.detectedFgMultiplier,
+                 reflex2::fgSourceModeName(st.fgSourceMode), st.fgIsGenerated, st.fgPhaseT, st.fgBaseMs, st.fgSpanMs,
+                 st.lastEarlierMs, st.lastAnchorAgeMs, st.turnLatencyMs, st.nativeTurnLatencyMs, st.hudlessActive,
+                 st.temporalHudActive, st.gunMaskActive, st.charMaskActive, st.detectedPivotMeters, st.edgeBlurActive,
+                 st.mirrorEdgePadActive, st.drawAheadLeadX, st.drawAheadLeadY,
+                 Config::Instance()->Reflex2InputDelayMs.value_or_default(),
+                 Config::Instance()->Reflex2GunMaskDistanceMeters.value_or_default(),
+                 Config::Instance()->Reflex2OverscanZoomIn.value_or_default() * 100.0f, st.liveMouseActive,
+                 st.measuredYawDegPerCount, st.yawTrusted ? "locked" : "calibrating", st.measuredPitchDegPerCount,
+                 st.pitchTrusted ? "locked" : "calibrating", st.lastYawDeltaDeg, st.lastPitchDeltaDeg,
+                 st.lateLatchModeActive, st.lateLatchGainMs, st.lateLatchP95GainMs, st.preWarpQueueWaitMs,
+                 st.lateLatchCount, st.lateLatchWatchdogMisses, g_arrivedMouseEvents.load(std::memory_order_relaxed),
+                 g_mouseEvents.load(std::memory_order_relaxed));
     }
 }
 
@@ -1392,6 +1401,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
     if (SUCCEEDED(sc3->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) && backbuffer)
     {
         uint32_t presentFrameId = frameId;
+        bool useStreamlineToken = false;
         const uint64_t nowMs = GetTickCount64();
         const uint64_t lastCamMs = g_lastStreamlineCameraTickMs.load(std::memory_order_acquire);
         const uint64_t lastTokenMs = g_lastStreamlineTokenTickMs.load(std::memory_order_acquire);
@@ -1403,11 +1413,78 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             const uint32_t slPresentToken = g_lastStreamlinePresentToken.load(std::memory_order_acquire);
             const uint32_t slFrameToken = g_lastStreamlineFrameToken.load(std::memory_order_acquire);
             if (slPresentToken != 0u)
+            {
                 presentFrameId = slPresentToken;
+                useStreamlineToken = true;
+            }
             else if (slFrameToken != 0u)
+            {
                 presentFrameId = slFrameToken;
+                useStreamlineToken = true;
+            }
         }
-        const bool warped = engine().onBeforePresent(cq, backbuffer, presentFrameId);
+        uint32_t prevPresentFrameId = 0u;
+        if (useStreamlineToken && presentFrameId != 0u)
+        {
+            const uint32_t lastObserved = g_lastObservedPresentFrameId.load(std::memory_order_acquire);
+            if (lastObserved != 0u && presentFrameId != lastObserved)
+                g_prevObservedPresentFrameId.store(lastObserved, std::memory_order_release);
+            g_lastObservedPresentFrameId.store(presentFrameId, std::memory_order_release);
+            const uint32_t trackedPrev = g_prevObservedPresentFrameId.load(std::memory_order_acquire);
+            prevPresentFrameId = (trackedPrev != 0u && trackedPrev != presentFrameId)
+                                     ? trackedPrev
+                                     : ((presentFrameId > 0u) ? (presentFrameId - 1u) : 0u);
+        }
+
+        const XeFGPacing::PresentHint xefgHint = XeFGPacing::CurrentPresentHint();
+        const bool xefgActive =
+            state.activeFgOutput == FGOutput::XeFG && g_hostFgActive.load(std::memory_order_acquire);
+        const bool useXefgHint = xefgActive && xefgHint.valid && xefgHint.multiplier >= 2u &&
+                                 xefgHint.multiplier <= 6u && xefgHint.subIndex < xefgHint.multiplier &&
+                                 xefgHint.isGenerated == (xefgHint.subIndex + 1u < xefgHint.multiplier);
+        bool warped = false;
+        if (useXefgHint)
+        {
+            g_xefgActiveFramesWithoutHint = 0u;
+            const float phaseT =
+                xefgHint.isGenerated
+                    ? (static_cast<float>(xefgHint.subIndex + 1u) / static_cast<float>(xefgHint.multiplier))
+                    : 1.0f;
+            if (!g_loggedXefgHintSeen)
+            {
+                g_loggedXefgHintSeen = true;
+                LOG_INFO("Reflex2: XeFGPacing explicit per-Present hint active on same thread "
+                         "(mult={}, subIndex={}, isGen={}, phaseT={:.2f})",
+                         xefgHint.multiplier, xefgHint.subIndex, xefgHint.isGenerated, phaseT);
+            }
+            reflex2::PresentFrameMeta meta {};
+            meta.frameId = presentFrameId;
+            meta.hasExplicitFg = true;
+            meta.prevFrameId = useStreamlineToken ? prevPresentFrameId : 0u;
+            meta.curFrameId = useStreamlineToken ? presentFrameId : 0u;
+            meta.phaseT = phaseT;
+            meta.isGenerated = xefgHint.isGenerated;
+            meta.fgSourceMode = reflex2::kFgSourceModeExplicit;
+            meta.fgMultiplier = xefgHint.multiplier;
+            meta.fgSubIndex = xefgHint.subIndex;
+            warped = engine().onBeforePresentEx(cq, backbuffer, meta);
+        }
+        else
+        {
+            if (xefgActive && !g_loggedXefgHintSeen && !g_loggedXefgHintMissing &&
+                ++g_xefgActiveFramesWithoutHint >= 120u)
+            {
+                g_loggedXefgHintMissing = true;
+                LOG_WARN("Reflex2: XeFG active without XeFGPacing per-Present hint after {} frames "
+                         "(non-1.3.1.78 libxess_fg.dll or off-thread Present); using fgCadence fallback",
+                         g_xefgActiveFramesWithoutHint);
+            }
+            else if (!xefgActive)
+            {
+                g_xefgActiveFramesWithoutHint = 0u;
+            }
+            warped = engine().onBeforePresent(cq, backbuffer, presentFrameId);
+        }
         logWarpStatsIfNeeded(warped, static_cast<uint32_t>(backbuffer->GetDesc().Format));
         backbuffer->Release();
     }
@@ -2074,12 +2151,17 @@ void Shutdown()
     g_loggedFirstPresentStart = false;
     g_loggedFirstUpscaler = false;
     g_loggedFirstReflexMarker = false;
+    g_loggedXefgHintSeen = false;
+    g_loggedXefgHintMissing = false;
+    g_xefgActiveFramesWithoutHint = 0u;
     g_sawUpscalerInputs.store(false, std::memory_order_release);
     g_lastStreamlineMarkerTickMs.store(0, std::memory_order_release);
     g_lastStreamlineTokenTickMs.store(0, std::memory_order_release);
     g_lastStreamlineCameraTickMs.store(0, std::memory_order_release);
     g_lastStreamlineFrameToken.store(0, std::memory_order_release);
     g_lastStreamlinePresentToken.store(0, std::memory_order_release);
+    g_lastObservedPresentFrameId.store(0, std::memory_order_release);
+    g_prevObservedPresentFrameId.store(0, std::memory_order_release);
     g_lastDirectInputTickMs.store(0, std::memory_order_release);
     g_mouseEvents.store(0, std::memory_order_relaxed);
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
