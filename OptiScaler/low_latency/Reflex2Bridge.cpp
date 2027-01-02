@@ -585,7 +585,13 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     cam.farPlane = values.cameraFar;
     const float rawFov = values.cameraFOV;
     const bool convertedFovFromDeg = std::isfinite(rawFov) && rawFov > 3.15f && rawFov <= 179.0f;
-    cam.fovYRad = convertedFovFromDeg ? (rawFov * 0.017453292519943295f) : rawFov;
+    const float reportedFovRad = convertedFovFromDeg ? (rawFov * 0.017453292519943295f) : rawFov;
+    const float absM5 = std::fabs(cam.viewToClip.m[5]);
+    const float projFovYRad = (std::isfinite(absM5) && absM5 > 1e-4f) ? (2.0f * std::atan(1.0f / absM5)) : 0.0f;
+    const bool projFovValid = std::isfinite(projFovYRad) && projFovYRad > 0.05f && projFovYRad < 3.0f;
+    const bool useProjFov = projFovValid && (!std::isfinite(reportedFovRad) || reportedFovRad <= 0.05f ||
+                                             reportedFovRad >= 3.0f || std::fabs(reportedFovRad - projFovYRad) > 0.25f);
+    cam.fovYRad = useProjFov ? projFovYRad : reportedFovRad;
     cam.aspectRatio = values.cameraAspectRatio;
     cam.depthInverted =
         (values.depthInverted == sl::Boolean::eInvalid) ? true : (values.depthInverted == sl::Boolean::eTrue);
@@ -607,7 +613,14 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
     if (!g_loggedFirstCamera)
     {
         g_loggedFirstCamera = true;
-        if (convertedFovFromDeg)
+        if (useProjFov)
+        {
+            LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad (from m[5]; raw={:.2f}), "
+                     "depthInverted={}, near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
+                     frameId, cam.fovYRad, rawFov, cam.depthInverted, cam.nearPlane, cam.farPlane, cam.viewToClip.m[10],
+                     cam.viewToClip.m[11], cam.viewToClip.m[14]);
+        }
+        else if (convertedFovFromDeg)
         {
             LOG_INFO("Reflex2: first Streamline camera received (frame={}, fov={:.2f} rad (from {:.1f} deg), "
                      "depthInverted={}, near={:.3f}, far={:.1f}, m10={:.4f}, m11={:.2f}, m14={:.4f})",
@@ -623,17 +636,12 @@ void OnStreamlineConstants(const sl::Constants& values, uint32_t frameId)
         }
     }
 
-    if (!g_loggedFovMismatch && std::fabs(cam.viewToClip.m[5]) > 1e-4f && std::isfinite(cam.fovYRad) &&
-        cam.fovYRad > 0.05f && cam.fovYRad < 3.0f)
+    if (useProjFov && !g_loggedFovMismatch)
     {
-        const float projFovYRad = 2.0f * std::atan(1.0f / std::fabs(cam.viewToClip.m[5]));
-        if (std::isfinite(projFovYRad) && std::fabs(cam.fovYRad - projFovYRad) > 0.25f)
-        {
-            g_loggedFovMismatch = true;
-            LOG_WARN("Reflex2: Streamline cameraFOV ({:.2f} rad, raw={:.2f}) disagrees with projection m[5] "
-                     "({:.2f} rad)",
-                     cam.fovYRad, rawFov, projFovYRad);
-        }
+        g_loggedFovMismatch = true;
+        LOG_WARN("Reflex2: Streamline cameraFOV ({:.2f} rad, raw={:.2f}) disagrees with projection m[5] "
+                 "({:.2f} rad); using projection vertical FOV",
+                 reportedFovRad, rawFov, projFovYRad);
     }
 
     engine().onStreamlineConstants(cam);
@@ -1259,7 +1267,8 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         if (guard)
         {
             syncConfigToEngine();
-            engine().onBeforePresent(cq, nullptr, frameId);
+            if (!MenuOverlayBase::IsVisible())
+                engine().onBeforePresent(cq, nullptr, frameId);
         }
         return;
     }
