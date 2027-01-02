@@ -172,6 +172,7 @@ std::atomic<uint32_t> g_lastStreamlineFrameToken { 0 };
 std::atomic<uint32_t> g_lastStreamlinePresentToken { 0 };
 std::atomic<uint32_t> g_lastObservedPresentFrameId { 0 };
 std::atomic<uint32_t> g_prevObservedPresentFrameId { 0 };
+std::atomic<uint32_t> g_xefgBurstCurFrameId { 0 };
 std::atomic<uint64_t> g_lastDirectInputTickMs { 0 };
 std::atomic<uint64_t> g_lastDx11UpscalerCaptureTickMs { 0 };
 
@@ -1462,6 +1463,28 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
             meta.hasExplicitFg = true;
             meta.prevFrameId = useStreamlineToken ? prevPresentFrameId : 0u;
             meta.curFrameId = useStreamlineToken ? presentFrameId : 0u;
+            if (useStreamlineToken)
+            {
+                if (xefgHint.isGenerated)
+                {
+                    g_xefgBurstCurFrameId.store(presentFrameId, std::memory_order_release);
+                }
+                else
+                {
+                    const uint32_t burstCur = g_xefgBurstCurFrameId.exchange(0u, std::memory_order_acq_rel);
+                    // ePresentStart(N+1) can fire between f(M-1)/M and base(N); pin base(N) back to burstCur.
+                    if (burstCur != 0u && presentFrameId == burstCur + 1u)
+                    {
+                        meta.frameId = burstCur;
+                        meta.curFrameId = burstCur;
+                        meta.prevFrameId = (burstCur > 0u) ? (burstCur - 1u) : 0u;
+                    }
+                }
+            }
+            else
+            {
+                g_xefgBurstCurFrameId.store(0u, std::memory_order_release);
+            }
             meta.phaseT = phaseT;
             meta.isGenerated = xefgHint.isGenerated;
             meta.fgSourceMode = reflex2::kFgSourceModeExplicit;
@@ -1471,6 +1494,7 @@ void OnBeforePresent(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* cq, uint32_
         }
         else
         {
+            g_xefgBurstCurFrameId.store(0u, std::memory_order_release);
             if (xefgActive && !g_loggedXefgHintSeen && !g_loggedXefgHintMissing &&
                 ++g_xefgActiveFramesWithoutHint >= 120u)
             {
@@ -2162,6 +2186,7 @@ void Shutdown()
     g_lastStreamlinePresentToken.store(0, std::memory_order_release);
     g_lastObservedPresentFrameId.store(0, std::memory_order_release);
     g_prevObservedPresentFrameId.store(0, std::memory_order_release);
+    g_xefgBurstCurFrameId.store(0, std::memory_order_release);
     g_lastDirectInputTickMs.store(0, std::memory_order_release);
     g_mouseEvents.store(0, std::memory_order_relaxed);
     g_arrivedMouseEvents.store(0, std::memory_order_relaxed);
