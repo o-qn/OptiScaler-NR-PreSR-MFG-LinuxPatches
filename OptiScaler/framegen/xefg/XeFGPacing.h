@@ -475,7 +475,35 @@ inline bool ProviderPacesLastFrame(void* ctx, const uint8_t* burst, uint64_t cou
     return ctxBytes[LimiterEnabledOffset] != 0 && *reinterpret_cast<const uint32_t*>(burst + BurstLimiterField) == 0;
 }
 
-inline void TryPace(void* ctx, void* arg5, void* arg6, uint64_t arg7, bool isLast)
+struct PresentHint
+{
+    bool valid = false;
+    bool isGenerated = false;
+    uint32_t subIndex = 0u;   // 0-based: 0..multiplier-2 for generated, multiplier-1 for base/real
+    uint32_t multiplier = 0u; // total frames per real frame (2..6)
+};
+
+inline PresentHint& CurrentPresentHintRef() noexcept
+{
+    thread_local PresentHint s_hint {};
+    return s_hint;
+}
+
+inline PresentHint CurrentPresentHint() noexcept { return CurrentPresentHintRef(); }
+
+struct ScopedPresentHint
+{
+    PresentHint prev;
+    explicit ScopedPresentHint(const PresentHint& next) noexcept : prev(CurrentPresentHintRef())
+    {
+        CurrentPresentHintRef() = next;
+    }
+    ~ScopedPresentHint() noexcept { CurrentPresentHintRef() = prev; }
+    ScopedPresentHint(const ScopedPresentHint&) = delete;
+    ScopedPresentHint& operator=(const ScopedPresentHint&) = delete;
+};
+
+inline void TryPace(void* ctx, void* arg5, void* arg6, uint64_t arg7, bool isLast, PresentHint* outHint = nullptr)
 {
     if (arg5 == nullptr)
         return;
@@ -508,6 +536,14 @@ inline void TryPace(void* ctx, void* arg5, void* arg6, uint64_t arg7, bool isLas
             return;
     }
 
+    if (outHint != nullptr)
+    {
+        outHint->valid = true;
+        outHint->isGenerated = true;
+        outHint->subIndex = static_cast<uint32_t>(index - 1u);
+        outHint->multiplier = static_cast<uint32_t>(count + 1u);
+    }
+
     // When Intel's scheduler is usable, intermediate frames (1 .. count-1) are scheduled here via
     // ScheduleFrame, and the final generated frame (index = count, isLast = true) is ALREADY
     // scheduled by Intel's native call at 0x220411 (which invokes 0x3100 -> TsDetour for index = count)
@@ -538,37 +574,49 @@ inline void TryPace(void* ctx, void* arg5, void* arg6, uint64_t arg7, bool isLas
 
 inline int64_t Detour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* arg5, void* arg6, uint64_t arg7)
 {
+    PresentHint hint {};
     if (g_enabled)
     {
         auto* caller = reinterpret_cast<uint8_t*>(XE_RETURN_ADDRESS());
 
         if (caller == g_base + PacedCallerRva)
         {
-            TryPace(ctx, arg5, arg6, arg7, false);
+            TryPace(ctx, arg5, arg6, arg7, false, &hint);
         }
         else if (caller == g_base + LastFrameCallerRva)
         {
-            TryPace(ctx, arg5, arg6, arg7, true);
+            TryPace(ctx, arg5, arg6, arg7, true, &hint);
         }
-        else if (g_lastMultiplier >= 2 && g_burstStepNs > 0 && g_lastPacedQpc != 0)
+        else
         {
-            // Caller is the Base Frame present at 0x220A52 / 0x220DAD.
-            // Wait one g_burstStepNs from the presentation of Frame count so that Frame count
-            // stays on screen for a full step rather than being overwritten in 0.3 ms!
-            const int64_t targetQpc = g_lastPacedQpc + QpcFromNs(g_burstStepNs);
-            LARGE_INTEGER before;
-            QueryPerformanceCounter(&before);
-
-            if (before.QuadPart < targetQpc)
+            if (g_lastMultiplier >= 2 && g_lastMultiplier <= 6)
             {
-                WaitUntil(targetQpc);
-                LARGE_INTEGER after;
-                QueryPerformanceCounter(&after);
-                g_burstBlockQpc += (after.QuadPart - before.QuadPart);
+                hint.valid = true;
+                hint.isGenerated = false;
+                hint.subIndex = static_cast<uint32_t>(g_lastMultiplier - 1);
+                hint.multiplier = static_cast<uint32_t>(g_lastMultiplier);
+            }
+            if (g_lastMultiplier >= 2 && g_burstStepNs > 0 && g_lastPacedQpc != 0)
+            {
+                // Caller is the Base Frame present at 0x220A52 / 0x220DAD.
+                // Wait one g_burstStepNs from the presentation of Frame count so that Frame count
+                // stays on screen for a full step rather than being overwritten in 0.3 ms!
+                const int64_t targetQpc = g_lastPacedQpc + QpcFromNs(g_burstStepNs);
+                LARGE_INTEGER before;
+                QueryPerformanceCounter(&before);
+
+                if (before.QuadPart < targetQpc)
+                {
+                    WaitUntil(targetQpc);
+                    LARGE_INTEGER after;
+                    QueryPerformanceCounter(&after);
+                    g_burstBlockQpc += (after.QuadPart - before.QuadPart);
+                }
             }
         }
     }
 
+    const ScopedPresentHint scopedHint(hint);
     const int64_t res = g_native(ctx, a2, a3, a4, arg5, arg6, arg7);
 
     if (g_enabled)
